@@ -9,7 +9,8 @@ const MARKS = ['', 'āēīōūǖ', 'áéíóúǘ', 'ǎěǐǒǔǚ', 'àèìòùǜ
 const BASE = 'aeiouü'
 
 export function toneOf(syllable: string): number {
-  for (const ch of syllable) {
+  // Заглавная со знаком (Ā yí, É luó sī) несёт тот же тон, что и строчная.
+  for (const ch of syllable.toLowerCase()) {
     const tone = TONE_MARKS[ch]
     if (tone) return tone
   }

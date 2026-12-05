@@ -1,4 +1,5 @@
-import { LESSONS, STAGES } from '../data/course'
+import { useMemo } from 'react'
+import { COURSE_LIST_ID, LESSONS, STAGES } from '../data/course'
 import { unlockAudio } from '../lib/audio'
 import { dayWord, todayKey } from '../lib/srs'
 import { useStore } from '../store'
@@ -11,6 +12,13 @@ const REVIEW: { id: Mode; label: string }[] = [
   { id: 'listen', label: 'Слух' },
   { id: 'recall', label: 'С русского' },
 ]
+const DECKS = [1, 2, 3].map((level) => ({
+  level,
+  kinds: [
+    { id: `hsk${level}`, label: 'Слова' },
+    { id: `hskp${level}`, label: 'Фразы' },
+  ],
+}))
 
 export function Path() {
   const store = useStore()
@@ -19,8 +27,26 @@ export function Path() {
   const next = LESSONS.find((lesson) => !store.course[lesson.id])
   const passed = LESSONS.filter((lesson) => store.course[lesson.id]).length
   const wordsKnown = LESSONS.filter((lesson) => store.course[lesson.id]).reduce((sum, lesson) => sum + lesson.words.length, 0)
-  const due = REVIEW.map((item) => ({ ...item, n: store.countsFor(item.id).due }))
+  const counts = REVIEW.map((item) => ({ ...item, ...store.countsFor(item.id) }))
+  const due = counts.map((item) => ({ ...item, n: item.due }))
   const dueTotal = due.reduce((sum, item) => sum + item.n, 0)
+  const fresh = counts[0].fresh
+  // Сколько карточек в каждой колоде и сколько из них уже побывало в занятии.
+  const decks = useMemo(() => {
+    const met = new Set(store.cards.filter((card) => card.state !== 'new').map((card) => card.wordId))
+    const rows: Record<string, { total: number; met: number }> = {}
+    for (const word of store.pool) {
+      const row = (rows[word.listId] ??= { total: 0, met: 0 })
+      row.total += 1
+      if (met.has(word.id)) row.met += 1
+    }
+    return rows
+  }, [store.pool, store.cards])
+  const studying = store.settings.studyLists
+  const toggleDeck = (id: string) => {
+    const next = studying.includes(id) ? studying.filter((item) => item !== id) : [...studying, id]
+    store.updateSettings({ studyLists: next.length ? next : [COURSE_LIST_ID] })
+  }
   const hour = new Date().getHours()
   const hello = hour < 5 ? 'Поздний час' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер'
   const open = (id: string) => {
@@ -67,14 +93,22 @@ export function Path() {
         <button
           type="button"
           className="ghost quick"
-          disabled={dueTotal === 0}
+          disabled={dueTotal === 0 && fresh === 0}
           onClick={() => {
             const top = due.slice().sort((a, b) => b.n - a.n)[0]
-            if (top.n > 0) store.startSession(top.id)
+            store.startSession(top.n > 0 ? top.id : 'read')
           }}
         >
-          <b>{dueTotal > 0 ? `Повторить: ${dueTotal}` : 'Повторов нет'}</b>
-          <small>{dueTotal > 0 ? due.filter((item) => item.n > 0).map((item) => `${item.label.toLowerCase()} ${item.n}`).join(' · ') : passed > 0 ? 'слова вернутся по расписанию' : 'слова придут после урока'}</small>
+          <b>{dueTotal > 0 ? `Повторить: ${dueTotal}` : fresh > 0 ? `Новые карточки: ${fresh}` : 'Повторов нет'}</b>
+          <small>
+            {dueTotal > 0
+              ? due.filter((item) => item.n > 0).map((item) => `${item.label.toLowerCase()} ${item.n}`).join(' · ')
+              : fresh > 0
+                ? 'из включённых колод'
+                : passed > 0
+                  ? 'слова вернутся по расписанию'
+                  : 'слова придут после урока'}
+          </small>
         </button>
         <button type="button" className="ghost quick" onClick={() => store.setTab('voice')}>
           <b>Тон голосом</b>
@@ -85,6 +119,40 @@ export function Path() {
       <p className="fine path-total">
         Пройдено {passed} из {LESSONS.length} уроков · {wordsKnown} слов в работе
       </p>
+
+      <div className="block" data-art="scrolls">
+        <div className="block-head">
+          <h2>Колоды до HSK 3</h2>
+          <p>Слова с примерами и готовые фразы. Включённая колода даёт до {store.settings.newPerDay} новых карточек в день.</p>
+        </div>
+        <div className="deck-grid">
+          {DECKS.map((deck) => (
+            <div key={deck.level} className="deck-row">
+              <b>HSK {deck.level}</b>
+              {deck.kinds.map((kind) => {
+                const row = decks[kind.id] ?? { total: 0, met: 0 }
+                return (
+                  <button
+                    key={kind.id}
+                    type="button"
+                    className={studying.includes(kind.id) ? 'chip on' : 'chip'}
+                    aria-pressed={studying.includes(kind.id)}
+                    onClick={() => toggleDeck(kind.id)}
+                  >
+                    <b>{kind.label}</b>
+                    <small>
+                      {row.met} из {row.total}
+                    </small>
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+        <button type="button" className="text-btn" onClick={() => store.setTab('lists')}>
+          Полистать колоды
+        </button>
+      </div>
 
       {STAGES.map((stage) => {
         const lessons = LESSONS.filter((lesson) => lesson.stage === stage.id)

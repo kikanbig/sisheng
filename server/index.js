@@ -25,7 +25,7 @@ function loadEnvFile() {
 loadEnvFile()
 
 const model = process.env.ANYMODEL_MODEL || 'cc/claude-sonnet-5'
-const FALLBACKS = ['ag/gemini-3.7-flash-low', 'ag/gemini-2.5-flash']
+const FALLBACKS = ['ag/gemini-3-flash', 'ag/gemini-2.5-flash']
 
 const VOICES = new Set([
   'zh-CN-XiaoxiaoNeural',

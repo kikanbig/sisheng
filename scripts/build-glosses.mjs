@@ -11,7 +11,7 @@ const output = path.join(root, 'src', 'data', 'glosses.json')
 const BATCH = 8
 const PARALLEL = 3
 const models = () =>
-  [...new Set([process.env.ANYMODEL_MODEL || 'cc/claude-sonnet-5', 'ag/gemini-3.7-flash-low', 'ag/gemini-2.5-flash'])]
+  [...new Set([process.env.ANYMODEL_MODEL || 'cc/claude-sonnet-5', 'ag/gemini-3-flash', 'ag/gemini-2.5-flash'])]
 
 function loadEnv() {
   const file = path.join(root, '.env')
@@ -24,21 +24,6 @@ function loadEnv() {
       process.env[trimmed.slice(0, at).trim()] = trimmed.slice(at + 1).trim()
     }
   }
-}
-
-function sourceRows(file, name) {
-  const source = fs.readFileSync(path.join(root, file), 'utf8')
-  const marker = `const ${name} = \``
-  const from = source.indexOf(marker)
-  if (from < 0) throw new Error(`${file}: не найден ${name}`)
-  const start = from + marker.length
-  const end = source.indexOf('`', start)
-  return source
-    .slice(start, end)
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => line.split('|').map((part) => part.trim()))
 }
 
 const shortRu = (text) => {
@@ -253,8 +238,8 @@ function write(data) {
 
 loadEnv()
 const dictionary = dictionaryEntries()
-const lesson = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].flatMap((number) => sourceRows(`src/data/lesson${number}.ts`, 'LINES'))
-const hsk1 = sourceRows('src/data/catalog.ts', 'HSK1')
+const { builtinWords } = await import('../src/data/catalog.ts')
+const { curated } = await import('../src/data/hsk23.ts')
 const extra = JSON.parse(fs.readFileSync(path.join(root, 'src', 'data', 'hsk-levels.json'), 'utf8'))
 const result = new Map()
 const contexts = new Map()
@@ -262,25 +247,32 @@ const contexts = new Map()
 const addContext = (text, pinyin, ru) => {
   if (text && /\p{Script=Han}/u.test(text) && !contexts.has(text)) contexts.set(text, { text, pinyin, ru })
 }
+// У иероглифа с двумя чтениями (得, 还, 长) остаётся первое, самое частое.
 const addLexical = (hanzi, pinyin, ru, note) => {
+  if (result.has(hanzi) || contexts.has(hanzi)) return
   const words = lexical(hanzi, pinyin, ru, note, dictionary)
   if (complete(words)) result.set(hanzi, words)
   else addContext(hanzi, pinyin, ru)
 }
 
-for (const row of lesson) {
-  const [hanzi, pinyin, ru, pos, exH, exP, exR, note] = row
-  if (pos === 'фраза') addContext(hanzi, pinyin, ru)
-  else addLexical(hanzi, pinyin, ru, note)
-  addContext(exH, exP, exR)
+// Порядок задаёт старшинство: HSK 1, курс, фразы, выверенные HSK 2–3, затем открытый список HSK 4–6.
+const order = ['hsk1', 'course', 'hskp1', 'hskp2', 'hskp3']
+const builtin = builtinWords
+  .filter((word) => word.kind === 'vocab')
+  .sort((a, b) => order.indexOf(a.listId) - order.indexOf(b.listId))
+for (const word of builtin) {
+  if (word.pos?.startsWith('фраза')) addContext(word.hanzi, word.pinyin, word.ru)
+  else addLexical(word.hanzi, word.pinyin, word.ru, word.note)
+  if (word.example) addContext(word.example.hanzi, word.example.pinyin, word.example.ru)
 }
-for (const row of hsk1) {
-  const [hanzi, pinyin, ru, , exH, exP, exR, note] = row
-  addLexical(hanzi, pinyin, ru, note)
-  addContext(exH, exP, exR)
+for (const level of [2, 3]) {
+  for (const row of curated[level]) {
+    addLexical(row.hanzi, row.pinyin, row.ru, row.note)
+    addContext(row.example.hanzi, row.example.pinyin, row.example.ru)
+  }
 }
-for (const [hanzi, pinyin, ru] of extra) {
-  addLexical(hanzi, pinyin, ru, '')
+for (const [hanzi, pinyin, ru, level] of extra) {
+  if (level >= 4) addLexical(hanzi, pinyin, ru, '')
 }
 
 if (fs.existsSync(output)) {

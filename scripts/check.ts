@@ -4,34 +4,18 @@ import { applyTone, normalizePinyin, toneOf } from '../src/lib/pinyin.ts'
 import { freshCard, reviewCard } from '../src/lib/srs.ts'
 import { pinyin as autoPinyin } from 'pinyin-pro'
 import { LESSONS, isPunct, linePinyin } from '../src/data/course.ts'
+import { curated } from '../src/data/hsk23.ts'
 
 const hsk = builtinWords.filter((word) => word.listId === 'hsk1')
-const lesson = builtinWords.filter((word) => word.listId === 'lesson1')
-const lesson2 = builtinWords.filter((word) => word.listId === 'lesson2')
+const phrases = builtinWords.filter((word) => /^hskp\d$/.test(word.listId))
 const tones = builtinWords.filter((word) => word.kind === 'tone')
 const ids = new Set(builtinWords.map((word) => word.id))
 
 if (hsk.length !== 150) throw new Error(`HSK1 ${hsk.length}, expected 150`)
-if (lesson.length < 180) throw new Error(`lesson1 ${lesson.length}`)
-if (!lesson[0]?.hanzi.startsWith('你好')) throw new Error('lesson order')
-if (lesson2.length !== 445) throw new Error(`lesson2 ${lesson2.length}, expected 445`)
-if (lesson2.filter((word) => word.pos === 'фраза').length !== 149) throw new Error('lesson2 phrases')
-const bookLessons: [string, number, number][] = [
-  ['lesson3', 90, 30],
-  ['lesson4', 98, 37],
-  ['lesson5', 110, 46],
-  ['lesson6', 105, 42],
-  ['lesson7', 114, 45],
-  ['lesson8', 110, 46],
-  ['lesson9', 110, 42],
-  ['lesson10', 116, 45],
-  ['lesson11', 130, 56],
-]
-for (const [id, total, phrases] of bookLessons) {
-  const rows = builtinWords.filter((word) => word.listId === id)
-  if (rows.length !== total) throw new Error(`${id} ${rows.length}, expected ${total}`)
-  const got = rows.filter((word) => word.pos === 'фраза').length
-  if (got !== phrases) throw new Error(`${id} phrases ${got}, expected ${phrases}`)
+if (builtinWords.some((word) => word.listId.startsWith('lesson'))) throw new Error('списки учебника должны быть убраны')
+for (const level of [1, 2, 3]) {
+  const deck = phrases.filter((word) => word.listId === `hskp${level}`)
+  if (deck.length < 60) throw new Error(`фраз HSK ${level}: ${deck.length}`)
 }
 if (ids.size !== builtinWords.length) throw new Error('duplicate ids')
 if (tones.length < 40) throw new Error('tone deck too small')
@@ -42,7 +26,9 @@ for (const word of builtinWords) {
     const tone = toneOf(syllable)
     if (tone < 1 || tone > 5) throw new Error(`tone ${word.id} ${syllable}`)
   }
-  if (word.kind === 'vocab' && !word.example?.hanzi) throw new Error(`example ${word.id}`)
+  const phrase = word.pos?.startsWith('фраза') ?? false
+  if (/^hskp\d$/.test(word.listId) !== phrase) throw new Error(`phrase pos ${word.id}`)
+  if (word.kind === 'vocab' && !phrase && !word.example?.hanzi) throw new Error(`example ${word.id}`)
   if (word.example?.pinyin) {
     for (const syllable of word.example.pinyin.replace(/[!.?！？。,，]/g, '').split(/\s+/).filter(Boolean)) {
       if (!/\p{Script=Latin}/u.test(syllable)) throw new Error(`example py ${word.id} ${syllable}`)
@@ -127,5 +113,64 @@ for (const [hanzi, pinyin, ru] of hskRows) {
   }
 }
 
-const book = bookLessons.map(([id]) => builtinWords.filter((word) => word.listId === id).length).join('+')
-console.log(`ok hsk=${hsk.length} lesson=${lesson.length} lesson2=${lesson2.length} book=${book} tones=${tones.length} hsk2to6=${hskRows.length}`)
+// Пиньинь: слог на каждый иероглиф, эризация (nǎr, yì diǎnr) сливает два иероглифа в один слог.
+const NEUTRAL_OK = new Set(['一', '不'])
+const misread: string[] = []
+function checkReading(where: string, hanzi: string, pinyin: string) {
+  const chars = [...hanzi].filter((char) => /\p{Script=Han}/u.test(char))
+  const parts = pinyin.replace(/[^\p{L}\s]/gu, ' ').split(/\s+/).filter(Boolean)
+  const erhua = parts.filter((part) => /r$/i.test(part) && !/^[eēéěè]r$/i.test(part)).length
+  if (parts.length + erhua !== chars.length) {
+    misread.push(`${where}: ${hanzi} / ${pinyin}`)
+    return
+  }
+  for (const part of parts) {
+    const tone = toneOf(part)
+    if (tone < 1 || tone > 5) throw new Error(`тон ${where}: ${part}`)
+  }
+  if (!process.env.VERBOSE || erhua) return
+  const auto = autoPinyin(chars.join(''), { toneSandhi: false, type: 'array' })
+  parts.forEach((part, index) => {
+    const mine = part.toLowerCase()
+    const theirs = String(auto[index] ?? '').toLowerCase()
+    if (mine === theirs || toneOf(mine) === 5 || NEUTRAL_OK.has(chars[index])) return
+    console.log(`пиньинь? ${where} ${hanzi}: ${chars[index]} ${mine} / авто ${theirs}`)
+  })
+}
+
+for (const level of [2, 3]) {
+  const source = hskRows.filter((row) => row[3] === level)
+  const rows = curated[level]
+  if (rows.length !== source.length) throw new Error(`HSK ${level}: ${rows.length} слов, в списке ${source.length}`)
+  rows.forEach((row, index) => {
+    if (row.hanzi !== source[index][0]) throw new Error(`HSK ${level} строка ${index}: ${row.hanzi}, в списке ${source[index][0]}`)
+    if (!row.pinyin || !row.ru || !row.pos || !row.example.hanzi || !row.example.pinyin || !row.example.ru) throw new Error(`HSK ${level} пусто: ${row.hanzi}`)
+    if (!row.example.hanzi.includes(row.hanzi) && !['帮忙', '越'].includes(row.hanzi)) throw new Error(`HSK ${level}: в примере нет слова ${row.hanzi}`)
+    checkReading(`hsk${level}`, row.hanzi, row.pinyin)
+    checkReading(`hsk${level} пример`, row.example.hanzi, row.example.pinyin)
+  })
+}
+for (const word of hsk) {
+  checkReading('hsk1', word.hanzi, word.pinyin)
+  if (word.example) checkReading('hsk1 пример', word.example.hanzi, word.example.pinyin)
+}
+for (const word of phrases) checkReading(word.listId, word.hanzi, word.pinyin)
+if (misread.length) throw new Error(`слоги не сходятся с иероглифами:\n${misread.join('\n')}`)
+
+if (process.env.VERBOSE) {
+  // Какие иероглифы фраз и примеров выходят за словарь своего уровня.
+  const known = new Set<string>()
+  for (const word of hsk) for (const char of word.hanzi) known.add(char)
+  const report = (level: number, texts: string[]) => {
+    const beyond = new Map<string, number>()
+    for (const text of texts) for (const char of text) if (/\p{Script=Han}/u.test(char) && !known.has(char)) beyond.set(char, (beyond.get(char) ?? 0) + 1)
+    console.log(`вне словаря HSK ${level}: ${[...beyond.keys()].join('')}`)
+  }
+  report(1, phrases.filter((word) => word.listId === 'hskp1').map((word) => word.hanzi))
+  for (const level of [2, 3]) {
+    for (const row of curated[level]) for (const char of row.hanzi) known.add(char)
+    report(level, [...curated[level].map((row) => row.example.hanzi), ...phrases.filter((word) => word.listId === `hskp${level}`).map((word) => word.hanzi)])
+  }
+}
+
+console.log(`ok hsk1=${hsk.length} hsk2=${curated[2].length} hsk3=${curated[3].length} phrases=${phrases.length} tones=${tones.length} hsk2to6=${hskRows.length}`)

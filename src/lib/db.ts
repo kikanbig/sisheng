@@ -27,6 +27,14 @@ export const defaultSettings = (): Settings => ({
 
 let dbPromise: Promise<IDBPDatabase<Schema>> | null = null
 
+/** Меняется, когда встроенные фразы нужно записать в базу заново. */
+const PHRASE_SEED = 'v1'
+
+const isBookList = (id: string) => /^lesson\d+$/.test(id)
+
+/** Слово, которое добавил сам ученик: у него случайный идентификатор, у слов курса — иероглифы. */
+export const isOwnWord = (word: Word) => /^c:[0-9a-f]{8}-[0-9a-f]{4}-/.test(word.id)
+
 async function init(): Promise<IDBPDatabase<Schema>> {
   const db = await openDB<Schema>(DB, 1, {
     upgrade(database) {
@@ -39,63 +47,61 @@ async function init(): Promise<IDBPDatabase<Schema>> {
   })
   const extra = await import('../data/hsk-extra.ts')
   const tx = db.transaction(['words', 'lists', 'srs', 'kv'], 'readwrite')
-  const freshLessons: string[] = []
   const lists = tx.objectStore('lists')
-  for (const list of [...builtinLists, ...extra.extraLists]) {
-    const existing = await lists.get(list.id)
-    if (!existing && list.id.startsWith('lesson')) freshLessons.push(list.id)
-    await lists.put(list)
-  }
   const words = tx.objectStore('words')
+  const kv = tx.objectStore('kv')
+  for (const list of [...builtinLists, ...extra.extraLists]) await lists.put(list)
   for (const word of builtinWords) {
     if (!(await words.get(word.id))) await words.put(word)
   }
-  const seeded = await tx.objectStore('kv').get('seed')
-  if (seeded !== 'hsk6-v1') {
-    const incoming = extra.extraWords()
-    await Promise.all(incoming.map((word) => words.put(word)))
-    await tx.objectStore('kv').put('hsk6-v1', 'seed')
+  if ((await kv.get('seed')) !== extra.EXTRA_SEED) {
+    await Promise.all(extra.extraWords().map((word) => words.put(word)))
+    await kv.put(extra.EXTRA_SEED, 'seed')
   }
-  const bookSeed = await tx.objectStore('kv').get('bookLessonsSeed')
-  if (bookSeed !== 'printed-63-288-v2') {
-    await Promise.all(
-      builtinWords
-        .filter((word) => /^lesson(?:[3-9]|1[01])$/.test(word.listId))
-        .map((word) => words.put(word)),
-    )
-    await tx.objectStore('kv').put('printed-63-288-v2', 'bookLessonsSeed')
-  }
-  const lesson2Seed = await tx.objectStore('kv').get('lesson2Seed')
-  if (lesson2Seed !== 'printed-25-62-v1') {
-    await Promise.all(builtinWords.filter((word) => word.listId === 'lesson2').map((word) => words.put(word)))
-    const srs = tx.objectStore('srs')
-    const oldCards = (await srs.getAll()).filter((card) => card.wordId.startsWith('l2:'))
-    await Promise.all(oldCards.map((card) => srs.delete(card.id)))
-    await tx.objectStore('kv').put('printed-25-62-v1', 'lesson2Seed')
-  }
-  const courseSeed = await tx.objectStore('kv').get('courseSeed')
+  const courseSeed = await kv.get('courseSeed')
   if (courseSeed !== COURSE_VERSION) {
     await Promise.all(builtinWords.filter((word) => word.listId === COURSE_LIST_ID).map((word) => words.put(word)))
-    await tx.objectStore('kv').put(COURSE_VERSION, 'courseSeed')
+    await kv.put(COURSE_VERSION, 'courseSeed')
   }
   if (courseSeed === undefined) {
-    // Курс заменил программу по учебнику: в очередь идут его слова и свои списки,
-    // а списки учебника остаются в архиве вместе с накопленной памятью.
-    const saved = (await tx.objectStore('kv').get('settings')) as Settings | undefined
+    // Курс стал основной программой: в очереди остаются его слова и свои списки.
+    const saved = (await kv.get('settings')) as Settings | undefined
     if (saved) {
       const builtin = new Set([...builtinLists, ...extra.extraLists].map((list) => list.id))
-      const own = saved.studyLists.filter((id) => !builtin.has(id))
-      await tx.objectStore('kv').put({ ...saved, studyLists: [COURSE_LIST_ID, ...own] }, 'settings')
+      const own = saved.studyLists.filter((id) => !builtin.has(id) && !isBookList(id))
+      await kv.put({ ...saved, studyLists: [COURSE_LIST_ID, ...own] }, 'settings')
     }
   }
-  if (freshLessons.length && courseSeed !== undefined) {
-    const saved = (await tx.objectStore('kv').get('settings')) as Settings | undefined
-    const lessonIds = builtinLists.filter((list) => list.id.startsWith('lesson')).map((list) => list.id)
-    if (saved) {
-      const lessons = lessonIds.filter((id) => saved.studyLists.includes(id) || freshLessons.includes(id))
-      const rest = saved.studyLists.filter((id) => !lessonIds.includes(id))
-      await tx.objectStore('kv').put({ ...saved, studyLists: [...lessons, ...rest] }, 'settings')
+  if ((await kv.get('phraseSeed')) !== PHRASE_SEED) {
+    await Promise.all(builtinWords.filter((word) => /^hskp\d$/.test(word.listId)).map((word) => words.put(word)))
+    await kv.put(PHRASE_SEED, 'phraseSeed')
+  }
+  if ((await kv.get('bookPurge')) !== 'v1') {
+    // Списки по учебнику и тетрадь убраны из приложения: вместе с ними уходят их слова,
+    // карточки этих слов, отметки в избранном и место в очереди.
+    const gone = new Set<string>()
+    for (const word of await words.getAll()) {
+      if (!isBookList(word.listId)) continue
+      gone.add(word.id)
+      await words.delete(word.id)
     }
+    for (const key of await lists.getAllKeys()) {
+      if (isBookList(key)) await lists.delete(key)
+    }
+    const alive = new Set(await words.getAllKeys())
+    const srs = tx.objectStore('srs')
+    for (const card of await srs.getAll()) {
+      if (!alive.has(card.wordId)) await srs.delete(card.id)
+    }
+    const favorites = (await kv.get('favorites')) as string[] | undefined
+    if (favorites?.some((id) => gone.has(id))) await kv.put(favorites.filter((id) => !gone.has(id)), 'favorites')
+    const saved = (await kv.get('settings')) as Settings | undefined
+    if (saved?.studyLists?.some(isBookList)) {
+      const studyLists = saved.studyLists.filter((id) => !isBookList(id))
+      await kv.put({ ...saved, studyLists: studyLists.length ? studyLists : [COURSE_LIST_ID] }, 'settings')
+    }
+    for (const key of ['workbook', 'bookLessonsSeed', 'lesson2Seed']) await kv.delete(key)
+    await kv.put('v1', 'bookPurge')
   }
   await tx.done
   return db
@@ -108,7 +114,7 @@ export function getDb() {
 
 export async function loadAll() {
   const db = await getDb()
-  const [words, lists, srs, settings, stats, newSeen, favorites, workbook, course, voice] = await Promise.all([
+  const [words, lists, srs, settings, stats, newSeen, favorites, course, voice] = await Promise.all([
     db.getAll('words'),
     db.getAll('lists'),
     db.getAll('srs'),
@@ -116,7 +122,6 @@ export async function loadAll() {
     db.get('kv', 'stats') as Promise<{ streak: number; lastStudy: string; days: DayStats } | undefined>,
     db.get('kv', 'newSeen') as Promise<Record<string, number> | undefined>,
     db.get('kv', 'favorites') as Promise<string[] | undefined>,
-    db.get('kv', 'workbook') as Promise<Record<string, number> | undefined>,
     db.get('kv', 'course') as Promise<CourseProgress | undefined>,
     db.get('kv', 'voice') as Promise<VoiceState | undefined>,
   ])
@@ -128,7 +133,6 @@ export async function loadAll() {
     stats: stats ?? { streak: 0, lastStudy: '', days: {} },
     newSeen: newSeen ?? {},
     favorites: favorites ?? [],
-    workbook: workbook ?? {},
     course: course ?? {},
     voice: voice ?? emptyVoice(),
   }
@@ -159,11 +163,6 @@ export async function saveVoice(voice: VoiceState) {
 export async function saveFavorites(ids: string[]) {
   const db = await getDb()
   await db.put('kv', ids, 'favorites')
-}
-
-export async function saveWorkbook(progress: Record<string, number>) {
-  const db = await getDb()
-  await db.put('kv', progress, 'workbook')
 }
 
 export async function saveSettings(settings: Settings) {
@@ -250,11 +249,14 @@ export async function readAudio(key: string) {
 
 export async function exportBackup(): Promise<BackupFile> {
   const data = await loadAll()
+  const own = data.lists.filter((list) => !list.builtin)
+  const ownIds = new Set(own.map((list) => list.id))
   return {
     version: 1,
     exportedAt: Date.now(),
-    lists: data.lists.filter((list) => !list.builtin),
-    words: data.words.filter((word) => !word.id.startsWith('hsk:') && !word.id.startsWith('tone:') && !word.id.startsWith('c:')),
+    lists: own,
+    // Встроенные колоды приложение восстановит само: в копию идут свои списки и свои слова.
+    words: data.words.filter((word) => ownIds.has(word.listId) || isOwnWord(word)),
     srs: data.srs,
   }
 }
@@ -270,7 +272,7 @@ export async function importBackup(file: BackupFile) {
     if (!(await tx.objectStore('lists').get(list.id))) await tx.objectStore('lists').put(list)
   }
   for (const word of file.words) {
-    if (!word?.id || !word.hanzi || !word.listId) continue
+    if (!word?.id || !word.hanzi || !word.listId || isBookList(word.listId)) continue
     if (!(await tx.objectStore('words').get(word.id))) await tx.objectStore('words').put(word)
   }
   for (const card of file.srs ?? []) {

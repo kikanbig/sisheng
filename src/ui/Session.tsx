@@ -377,7 +377,7 @@ export function Session() {
           </div>
         )}
         {item.teach ? (
-          <Teach wordHanzi={word.hanzi} onPlay={() => play()} onSpeak={(text) => play(text)} />
+          <Teach wordHanzi={word.hanzi} phrase={word.pos?.startsWith('фраза')} onPlay={() => play()} onSpeak={(text) => play(text)} />
         ) : session.mode === 'tones' ? (
           <ToneFace
             hanzi={word.hanzi}
@@ -486,10 +486,10 @@ function faceClass(text: string, size: 'xl' | 'lg') {
   return `hanzi hanzi-${size}${[...text].length >= 5 ? ' is-long' : ''}`
 }
 
-function Teach({ wordHanzi, onPlay, onSpeak }: { wordHanzi: string; onPlay: () => void; onSpeak: (text: string) => void }) {
+function Teach({ wordHanzi, phrase = false, onPlay, onSpeak }: { wordHanzi: string; phrase?: boolean; onPlay: () => void; onSpeak: (text: string) => void }) {
   return (
     <div className="teach-mark">
-      <p className="eyebrow">новое слово · посмотри и услышь</p>
+      <p className="eyebrow">{phrase ? 'новая фраза' : 'новое слово'} · посмотри и услышь</p>
       <button type="button" className={`${faceClass(wordHanzi, 'xl')} bare`} onClick={onPlay}>
         {wordHanzi}
       </button>
@@ -593,7 +593,8 @@ function Answer({
           <span>{word.example.ru}</span>
         </div>
       )}
-      <Strokes hanzi={word.hanzi} pinyin={word.pinyin} ru={word.ru} />
+      {/* Прописи нужны слову; у длинной фразы каждый иероглиф открывается из разбора выше. */}
+      {[...word.hanzi].filter((char) => /\p{Script=Han}/u.test(char)).length <= 4 && <Strokes hanzi={word.hanzi} pinyin={word.pinyin} ru={word.ru} />}
       <AiPanel key={`${word.hanzi}|${word.pinyin}`} word={{ ...word, id: word.hanzi, listId: '', kind: 'vocab' }} onSpeak={onSpeak} />
     </div>
   )

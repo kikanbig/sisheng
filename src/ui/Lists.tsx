@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { speak, unlockAudio } from '../lib/audio'
+import { COURSE_LIST_ID } from '../data/course'
+import { isOwnWord } from '../lib/db'
 import { revealOpened } from '../lib/reveal'
 import { normalizePinyin } from '../lib/pinyin'
 import { useStore } from '../store'
@@ -166,7 +168,7 @@ export function Lists() {
   return (
     <section className="screen">
       <p className="eyebrow">колоды</p>
-      <h1>От урока до HSK 6.</h1>
+      <h1>Слова и фразы до HSK 6.</h1>
       <div className="list-switch">
         <button type="button" className={fav ? 'chip on' : 'chip'} onClick={() => setOpenId('fav')}>
           <b>Избранное</b>
@@ -201,7 +203,7 @@ export function Lists() {
           <h2>{fav ? 'Избранное' : list!.name}</h2>
           <p>{fav ? 'Слова и фразы, которые ты отметил звёздочкой.' : list!.description}</p>
         </div>
-        {fav && words.length === 0 && <p className="fine">В уроках нажми звёздочку у слова или фразы — они соберутся здесь.</p>}
+        {fav && words.length === 0 && <p className="fine">Нажми звёздочку у слова или фразы — они соберутся здесь.</p>}
         {!fav && list!.id !== 'tones' && words.length > 0 && !query.trim() && (
           <button type="button" className="primary" onClick={() => store.startDrill(list!.id)}>
             Все карточки · {store.words.filter((word) => word.listId === list!.id && word.kind !== 'tone').length}
@@ -234,7 +236,6 @@ export function Lists() {
                 <span>{word.ru}</span>
               </button>
               <span className="word-actions">
-                {pageOf(word.note) && <span className="page-mark">стр. {pageOf(word.note)}</span>}
                 <button
                   type="button"
                   className={favoriteIds.has(word.id) ? 'star on' : 'star'}
@@ -248,7 +249,7 @@ export function Lists() {
                 <button type="button" className="hear" aria-label={`Слушать ${word.hanzi}`} onClick={() => hear(word.hanzi)}>
                   <Speaker />
                 </button>
-                {word.id.startsWith('c:') && (
+                {(custom || isOwnWord(word)) && (
                   <button type="button" className="text-btn" onClick={() => store.removeWord(word.id)}>
                     Убрать
                   </button>
@@ -257,7 +258,7 @@ export function Lists() {
               {openWord === word.id && (
                 <div className="word-more">
                   <Phrase text={word.hanzi} onSpeak={hear} chips />
-                  {noteBody(word.note) && <p className="note">{noteBody(word.note)}</p>}
+                  {word.note && <p className="note">{word.note}</p>}
                   {word.example && (
                     <div className="example">
                       <div className="example-head">
@@ -289,7 +290,7 @@ export function Lists() {
         )}
       </div>
 
-      {!fav && list && list.id !== 'tones' && (
+      {!fav && list && list.id !== 'tones' && list.id !== COURSE_LIST_ID && (
         <div className="block" data-art="ink">
           <h2>Добавить слово</h2>
           <p>Иероглиф или пиньинь. Перевод, чтение и пример подберу сам.</p>
@@ -384,14 +385,6 @@ async function shrinkPhoto(file: File) {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
   bitmap.close()
   return canvas.toDataURL('image/jpeg', 0.72)
-}
-
-function pageOf(note?: string) {
-  return note?.match(/Стр\.\s*(\d+)/)?.[1] ?? ''
-}
-
-function noteBody(note?: string) {
-  return note?.replace(/Стр\.\s*\d+\.?\s*/g, '').trim() ?? ''
 }
 
 function StarIcon() {

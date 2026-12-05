@@ -19,7 +19,6 @@ import {
   saveStats,
   saveVoice,
   saveWord,
-  saveWorkbook,
   type CourseProgress,
   type VoiceState,
 } from './lib/db'
@@ -56,14 +55,15 @@ type Store = {
   ready: boolean
   error: string
   words: Word[]
+  /** слова, которые сейчас могут прийти карточкой */
+  pool: Word[]
   lists: WordList[]
   cards: SrsCard[]
   settings: Settings
   stats: Stats
   newSeen: Record<string, number>
   favorites: string[]
-  workbook: Record<string, number>
-  tab: 'path' | 'voice' | 'today' | 'lists' | 'dict' | 'workbook' | 'progress'
+  tab: 'path' | 'voice' | 'today' | 'lists' | 'dict' | 'progress'
   course: CourseProgress
   /** открытый урок курса */
   lesson: string | null
@@ -97,7 +97,6 @@ type Store = {
   addWord: (word: Word) => void
   removeWord: (id: string) => void
   toggleFavorite: (id: string) => void
-  markWorkbook: (id: string, times: number) => void
   downloadBackup: () => Promise<void>
   restoreBackup: (file: BackupFile) => Promise<void>
   wipeProgress: () => Promise<void>
@@ -117,15 +116,38 @@ function budgetLeft(newSeen: Record<string, number>, mode: Mode, perDay: number)
 }
 
 const wordRank = new Map(builtinWords.map((word, index) => [word.id, index]))
-const LIST_RANK = ['course', 'lesson1', 'lesson2', 'lesson3', 'lesson4', 'lesson5', 'lesson6', 'lesson7', 'lesson8', 'lesson9', 'lesson10', 'lesson11', 'hsk1', 'hsk2', 'hsk3', 'hsk4', 'hsk5', 'hsk6', 'tones']
+const LIST_RANK = ['course', 'hsk1', 'hskp1', 'hsk2', 'hskp2', 'hsk3', 'hskp3', 'hsk4', 'hsk5', 'hsk6', 'tones']
+
+const extraRank = (level: number, index: number) => 30000 + level * 100000 + index
+
+// Фразы уровня идут вперемешку с его словами: реплика приходит через каждые два-три слова.
+// Пара чисел — место первого слова уровня в общем порядке и число слов уровня.
+const phraseRank = new Map<string, number>()
+{
+  const hsk1 = builtinWords.filter((word) => word.listId === 'hsk1')
+  const spans: Record<string, [number, number]> = {
+    hskp1: [wordRank.get(hsk1[0].id) ?? 0, hsk1.length],
+    hskp2: [extraRank(2, 0), 150],
+    hskp3: [extraRank(3, 150), 299],
+  }
+  for (const [listId, [start, size]] of Object.entries(spans)) {
+    const deck = builtinWords.filter((word) => word.listId === listId)
+    deck.forEach((word, index) => phraseRank.set(word.id, start + ((index + 1) * size) / (deck.length + 1) - 0.5))
+  }
+}
 
 function studyRank(id: string) {
+  const phrase = phraseRank.get(id)
+  if (phrase !== undefined) return phrase
   const known = wordRank.get(id)
   if (known !== undefined) return known
   const match = id.match(/^hsk(\d):(\d+):/)
-  if (match) return 30000 + Number(match[1]) * 100000 + Number(match[2])
+  if (match) return extraRank(Number(match[1]), Number(match[2]))
   return 900000
 }
+
+/** Колоды слов HSK: слово, уже пройденное в курсе, в них не дублируется. */
+const isWordDeck = (listId: string) => /^hsk\d$/.test(listId)
 
 function byStudyOrder(list: Word[]) {
   return list.slice().sort((a, b) => studyRank(a.id) - studyRank(b.id) || a.hanzi.localeCompare(b.hanzi, 'zh'))
@@ -162,7 +184,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [stats, setStats] = useState<Stats>({ streak: 0, lastStudy: '', days: {} })
   const [newSeen, setNewSeen] = useState<Record<string, number>>({})
   const [favorites, setFavorites] = useState<string[]>([])
-  const [workbook, setWorkbook] = useState<Record<string, number>>({})
   const [tab, setTab] = useState<Store['tab']>('path')
   const [course, setCourse] = useState<CourseProgress>({})
   const [lesson, setLesson] = useState<string | null>(null)
@@ -180,7 +201,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setStats(data.stats)
         setNewSeen(data.newSeen)
         setFavorites(data.favorites)
-        setWorkbook(data.workbook)
         setCourse(data.course)
         setVoice(data.voice)
         applyTheme(data.settings.theme)
@@ -190,10 +210,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const ordered = useMemo(() => byStudyOrder(words), [words])
-  // Слова курса попадают в карточки только после своего урока.
+  // Слова курса попадают в карточки только после своего урока,
+  // а то же слово из колоды HSK после этого урока в очередь уже не идёт.
   const pool = useMemo(() => {
-    const open = new Set(LESSONS.filter((item) => course[item.id]).flatMap((item) => item.words.map((word) => word.id)))
-    return ordered.filter((word) => word.listId !== COURSE_LIST_ID || open.has(word.id))
+    const passed = LESSONS.filter((item) => course[item.id]).flatMap((item) => item.words)
+    const open = new Set(passed.map((word) => word.id))
+    const taught = new Set(passed.map((word) => word.hanzi))
+    return ordered.filter((word) =>
+      word.listId === COURSE_LIST_ID ? open.has(word.id) : !(isWordDeck(word.listId) && taught.has(word.hanzi)),
+    )
   }, [ordered, course])
   const cardMap = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards])
 
@@ -362,6 +387,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ready,
     error,
     words: ordered,
+    pool,
     lists,
     cards,
     settings: settings ?? {
@@ -377,7 +403,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     stats,
     newSeen,
     favorites,
-    workbook,
     tab,
     course,
     lesson,
@@ -466,13 +491,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setFavorites((current) => {
         const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
         void saveFavorites(next)
-        return next
-      })
-    },
-    markWorkbook: (id, times) => {
-      setWorkbook((current) => {
-        const next = { ...current, [id]: times }
-        void saveWorkbook(next)
         return next
       })
     },

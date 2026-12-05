@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { dayWord, todayKey, wordsLabel } from '../lib/srs'
+import { dayWord, phrasesLabel, todayKey, wordsLabel } from '../lib/srs'
 import { useStore } from '../store'
 import { VOICES } from '../lib/voices'
 import type { Mode } from '../types'
@@ -160,6 +160,7 @@ export function Today() {
               .filter((list) => list.id !== 'tones')
               .map((list) => {
                 const on = store.settings.studyLists.includes(list.id)
+                const size = store.words.filter((word) => word.listId === list.id).length
                 return (
                   <button
                     key={list.id}
@@ -174,8 +175,7 @@ export function Today() {
                   >
                     <b>{list.name}</b>
                     <small>
-                      {store.words.filter((word) => word.listId === list.id).length}{' '}
-                      {wordsLabel(store.words.filter((word) => word.listId === list.id).length)}
+                      {size} {list.id.startsWith('hskp') ? phrasesLabel(size) : wordsLabel(size)}
                     </small>
                   </button>
                 )
@@ -186,15 +186,12 @@ export function Today() {
 
       <div className="block" data-art="bamboo">
         <div className="block-head">
-          <h2>Архив и свои слова</h2>
-          <p>Списки по учебнику и HSK, избранное и тетрадь с прописями никуда не делись: включай их в очередь, когда захочешь.</p>
+          <h2>Колоды и свои слова</h2>
+          <p>Слова и фразы HSK с примерами, избранное и твои собственные списки: открой, полистай, добавь своё.</p>
         </div>
         <div className="row-toggles">
           <button type="button" className="ghost" onClick={() => store.setTab('lists')}>
             Все списки
-          </button>
-          <button type="button" className="ghost" onClick={() => store.setTab('workbook')}>
-            Тетрадь
           </button>
         </div>
       </div>
