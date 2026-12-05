@@ -1,22 +1,30 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { builtinWords } from './data/catalog'
+import { COURSE_LIST_ID, LESSONS } from './data/course'
 import {
   deleteCard,
   deleteList,
   deleteWord,
+  emptyVoice,
   exportBackup,
   importBackup,
   loadAll,
   resetProgress,
   saveCard,
+  saveCourse,
   saveList,
   saveFavorites,
   saveNewSeen,
   saveSettings,
   saveStats,
+  saveVoice,
   saveWord,
   saveWorkbook,
+  type CourseProgress,
+  type VoiceState,
 } from './lib/db'
+import { learnVoice, type Verdict } from './lib/tone'
+import type { PitchTrack } from './lib/pitch'
 import { buildQueue, cardId, freshCard, reviewCard, todayKey, yesterdayKey, type QueueItem } from './lib/srs'
 import type { BackupFile, DayStats, Grade, Mode, Settings, Speed, SrsCard, Word, WordList } from './types'
 
@@ -55,7 +63,18 @@ type Store = {
   newSeen: Record<string, number>
   favorites: string[]
   workbook: Record<string, number>
-  tab: 'today' | 'lists' | 'dict' | 'workbook' | 'progress'
+  tab: 'path' | 'voice' | 'today' | 'lists' | 'dict' | 'workbook' | 'progress'
+  course: CourseProgress
+  /** открытый урок курса */
+  lesson: string | null
+  openLesson: (id: string) => void
+  closeLesson: () => void
+  completeLesson: (id: string, score: number) => void
+  /** ответ в уроке или тренировке голоса идёт в цель дня и серию */
+  bump: () => void
+  voice: VoiceState
+  hearVoice: (track: PitchTrack, verdict: Verdict | null, pairKey?: string) => void
+  resetVoice: () => void
   session: Session | null
   practice: PracticeWord | null
   openPractice: (word: PracticeWord) => void
@@ -98,7 +117,7 @@ function budgetLeft(newSeen: Record<string, number>, mode: Mode, perDay: number)
 }
 
 const wordRank = new Map(builtinWords.map((word, index) => [word.id, index]))
-const LIST_RANK = ['lesson1', 'lesson2', 'lesson3', 'lesson4', 'lesson5', 'lesson6', 'lesson7', 'lesson8', 'lesson9', 'lesson10', 'lesson11', 'hsk1', 'hsk2', 'hsk3', 'hsk4', 'hsk5', 'hsk6', 'tones']
+const LIST_RANK = ['course', 'lesson1', 'lesson2', 'lesson3', 'lesson4', 'lesson5', 'lesson6', 'lesson7', 'lesson8', 'lesson9', 'lesson10', 'lesson11', 'hsk1', 'hsk2', 'hsk3', 'hsk4', 'hsk5', 'hsk6', 'tones']
 
 function studyRank(id: string) {
   const known = wordRank.get(id)
@@ -144,7 +163,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [newSeen, setNewSeen] = useState<Record<string, number>>({})
   const [favorites, setFavorites] = useState<string[]>([])
   const [workbook, setWorkbook] = useState<Record<string, number>>({})
-  const [tab, setTab] = useState<Store['tab']>('today')
+  const [tab, setTab] = useState<Store['tab']>('path')
+  const [course, setCourse] = useState<CourseProgress>({})
+  const [lesson, setLesson] = useState<string | null>(null)
+  const [voice, setVoice] = useState<VoiceState>(emptyVoice())
   const [session, setSession] = useState<Session | null>(null)
   const [practice, setPractice] = useState<PracticeWord | null>(null)
 
@@ -159,6 +181,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setNewSeen(data.newSeen)
         setFavorites(data.favorites)
         setWorkbook(data.workbook)
+        setCourse(data.course)
+        setVoice(data.voice)
         applyTheme(data.settings.theme)
         setReady(true)
       })
@@ -166,12 +190,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const ordered = useMemo(() => byStudyOrder(words), [words])
+  // Слова курса попадают в карточки только после своего урока.
+  const pool = useMemo(() => {
+    const open = new Set(LESSONS.filter((item) => course[item.id]).flatMap((item) => item.words.map((word) => word.id)))
+    return ordered.filter((word) => word.listId !== COURSE_LIST_ID || open.has(word.id))
+  }, [ordered, course])
   const cardMap = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards])
 
   const countsFor = (mode: Mode) => {
     if (!settings) return { due: 0, fresh: 0 }
     const queue = buildQueue({
-      words: ordered,
+      words: pool,
       cards: cardMap,
       mode,
       listIds: settings.studyLists,
@@ -191,7 +220,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startSession = (mode: Mode, ahead = 0) => {
     if (!settings) return false
     const queue = buildQueue({
-      words: ordered,
+      words: pool,
       cards: cardMap,
       mode,
       listIds: settings.studyLists,
@@ -289,6 +318,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     )
   }
 
+  const completeLesson: Store['completeLesson'] = (id, score) => {
+    const item = LESSONS.find((row) => row.id === id)
+    if (!item) return
+    setCourse((current) => {
+      const next = { ...current, [id]: { at: Date.now(), score: Math.max(score, current[id]?.score ?? 0) } }
+      void saveCourse(next)
+      return next
+    })
+    // Слова урока сразу встают в память: первый повтор придёт через десять минут.
+    const fresh: SrsCard[] = []
+    for (const word of item.words) {
+      for (const mode of ['read', 'listen', 'recall'] as Mode[]) {
+        if (!cardMap.has(cardId(word.id, mode))) fresh.push(reviewCard(freshCard(word.id, mode), 'good'))
+      }
+    }
+    if (fresh.length) {
+      setCards((current) => [...current, ...fresh])
+      fresh.forEach((card) => void saveCard(card))
+    }
+  }
+
+  const hearVoice: Store['hearVoice'] = (track, verdict, pairKey) => {
+    setVoice((current) => {
+      const next: VoiceState = { profile: learnVoice(current.profile, track), tones: { ...current.tones }, pairs: { ...current.pairs } }
+      if (verdict && !verdict.problem) {
+        verdict.syllables.forEach((row) => {
+          if (row.mark === 'skip') return
+          const [ok, n] = next.tones[row.target] ?? [0, 0]
+          next.tones[row.target] = [ok + (row.mark === 'good' ? 1 : row.mark === 'close' ? 0.5 : 0), n + 1]
+        })
+        if (pairKey) {
+          const [ok, n] = next.pairs[pairKey] ?? [0, 0]
+          next.pairs[pairKey] = [ok + verdict.score / 100, n + 1]
+        }
+      }
+      void saveVoice(next)
+      return next
+    })
+  }
+
   const value: Store = {
     ready,
     error,
@@ -302,7 +371,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       newPerDay: 8,
       dailyGoal: 30,
       theme: 'paper',
-      studyLists: ['lesson1', 'lesson2', 'lesson3', 'lesson4', 'lesson5', 'lesson6', 'lesson7', 'lesson8', 'lesson9', 'lesson10', 'lesson11', 'hsk1'],
+      studyLists: [COURSE_LIST_ID],
       onboardingDone: true,
     },
     stats,
@@ -310,6 +379,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     favorites,
     workbook,
     tab,
+    course,
+    lesson,
+    openLesson: setLesson,
+    closeLesson: () => setLesson(null),
+    completeLesson,
+    bump: () => rememberStudy(false, 'read'),
+    voice,
+    hearVoice,
+    resetVoice: () => {
+      const next = emptyVoice()
+      setVoice(next)
+      void saveVoice(next)
+    },
     session,
     practice,
     openPractice: setPractice,
@@ -416,6 +498,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setCards([])
       setStats({ streak: 0, lastStudy: '', days: {} })
       setNewSeen({})
+      setCourse({})
     },
   }
 

@@ -10,6 +10,7 @@ import { lesson8Words } from './lesson8.ts'
 import { lesson9Words } from './lesson9.ts'
 import { lesson10Words } from './lesson10.ts'
 import { lesson11Words } from './lesson11.ts'
+import { courseList, courseWords } from './course.ts'
 
 function vocab(line: string): Word {
   const [hanzi, pinyin, ru, pos, exH, exP, exR, note] = line.split('|')
@@ -194,6 +195,7 @@ function quartet(key: string, items: [string, string, string][]): Word[] {
 }
 
 export const builtinWords: Word[] = [
+  ...courseWords,
   ...lesson1Words,
   ...lesson2Words,
   ...lesson3Words,
@@ -222,6 +224,7 @@ export const builtinWords: Word[] = [
 ]
 
 export const builtinLists = [
+  courseList,
   {
     id: 'lesson1',
     name: 'Урок 1',

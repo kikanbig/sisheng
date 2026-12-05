@@ -57,7 +57,7 @@ export function Today() {
     <section className="screen">
       <div className="hero">
         <div className="hero-text">
-          <p className="eyebrow">{hello}</p>
+          <p className="eyebrow">Карточки · {hello.toLowerCase()}</p>
           <h1>
             {ready === 0
               ? 'На сегодня очередь пуста'
@@ -102,7 +102,7 @@ export function Today() {
       <button type="button" className="primary xl" onClick={() => begin(ready > 0 ? 0 : 10)}>
         {ready > 0 ? 'Начать занятие' : 'Повторить заранее'}
       </button>
-      {empty && <p className="warn">В этом навыке пока не из чего собрать очередь. Добавь список или слова.</p>}
+      {empty && <p className="warn">Очередь пуста. Слова появятся здесь после урока на «Пути» — или включи список ниже.</p>}
 
       <div className="block" data-art="voice">
         <div className="block-head">
@@ -183,6 +183,21 @@ export function Today() {
           </div>
         </div>
       )}
+
+      <div className="block" data-art="bamboo">
+        <div className="block-head">
+          <h2>Архив и свои слова</h2>
+          <p>Списки по учебнику и HSK, избранное и тетрадь с прописями никуда не делись: включай их в очередь, когда захочешь.</p>
+        </div>
+        <div className="row-toggles">
+          <button type="button" className="ghost" onClick={() => store.setTab('lists')}>
+            Все списки
+          </button>
+          <button type="button" className="ghost" onClick={() => store.setTab('workbook')}>
+            Тетрадь
+          </button>
+        </div>
+      </div>
 
       {install && (
         <button

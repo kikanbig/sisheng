@@ -7,15 +7,22 @@ import { Dictionary } from './ui/Dictionary'
 import { Progress } from './ui/Progress'
 import { Workbook } from './ui/Workbook'
 import { PracticeHost } from './ui/Practice'
+import { Path } from './ui/Path'
+import { Voice } from './ui/Voice'
+import { Lesson } from './ui/Lesson'
+import { lessonById } from './data/course'
 import { useStore } from './store'
 
 const TABS = [
-  { id: 'today', label: 'Сегодня' },
-  { id: 'lists', label: 'Списки' },
+  { id: 'path', label: 'Путь' },
+  { id: 'voice', label: 'Голос' },
+  { id: 'today', label: 'Карточки' },
   { id: 'dict', label: 'Словарь' },
-  { id: 'workbook', label: 'Тетрадь' },
   { id: 'progress', label: 'Память' },
 ] as const
+
+/** Списки и тетрадь живут внутри «Карточек». */
+const HOME: Record<string, string> = { lists: 'today', workbook: 'today' }
 
 export function App() {
   const store = useStore()
@@ -24,6 +31,8 @@ export function App() {
     const timer = setTimeout(() => void dictStatus().catch(() => undefined), 3000)
     return () => clearTimeout(timer)
   }, [])
+
+  const lesson = store.lesson ? lessonById(store.lesson) : undefined
 
   if (store.error) {
     return (
@@ -45,7 +54,7 @@ export function App() {
 
   return (
     <>
-      {store.session ? <Session /> : <Shell />}
+      {store.session ? <Session /> : lesson ? <Lesson key={lesson.id} lesson={lesson} /> : <Shell />}
       <PracticeHost />
     </>
   )
@@ -53,6 +62,7 @@ export function App() {
 
 function Shell() {
   const store = useStore()
+  const active = HOME[store.tab] ?? store.tab
   return (
     <div className="app">
       <header className="topbar">
@@ -73,15 +83,17 @@ function Shell() {
         </button>
       </header>
       <main key={store.tab}>
+        {store.tab === 'path' && <Path />}
+        {store.tab === 'voice' && <Voice />}
         {store.tab === 'today' && <Today />}
         {store.tab === 'lists' && <Lists />}
         {store.tab === 'dict' && <Dictionary />}
         {store.tab === 'workbook' && <Workbook />}
         {store.tab === 'progress' && <Progress />}
       </main>
-      <nav className="tabs" style={{ ['--i' as string]: TABS.findIndex((tab) => tab.id === store.tab) }}>
+      <nav className="tabs" style={{ ['--i' as string]: TABS.findIndex((tab) => tab.id === active) }}>
         {TABS.map((tab) => (
-          <button key={tab.id} type="button" className={store.tab === tab.id ? 'tab on' : 'tab'} onClick={() => store.setTab(tab.id)}>
+          <button key={tab.id} type="button" className={active === tab.id ? 'tab on' : 'tab'} onClick={() => store.setTab(tab.id)}>
             {tab.label}
           </button>
         ))}

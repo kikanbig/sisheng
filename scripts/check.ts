@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { builtinWords } from '../src/data/catalog.ts'
 import { applyTone, normalizePinyin, toneOf } from '../src/lib/pinyin.ts'
 import { freshCard, reviewCard } from '../src/lib/srs.ts'
+import { pinyin as autoPinyin } from 'pinyin-pro'
+import { LESSONS, isPunct, linePinyin } from '../src/data/course.ts'
 
 const hsk = builtinWords.filter((word) => word.listId === 'hsk1')
 const lesson = builtinWords.filter((word) => word.listId === 'lesson1')
@@ -46,6 +48,44 @@ for (const word of builtinWords) {
       if (!/\p{Script=Latin}/u.test(syllable)) throw new Error(`example py ${word.id} ${syllable}`)
     }
   }
+}
+
+// Курс: каждое слово строки должно быть уже пройдено, каждое новое слово — прозвучать в уроке.
+{
+  const known = new Set<string>()
+  const seen = new Set<string>()
+  let lines = 0
+  for (const lesson of LESSONS) {
+    if (lesson.words.length < 7 || lesson.words.length > 12) throw new Error(`course ${lesson.id}: ${lesson.words.length} words`)
+    for (const word of lesson.words) {
+      if (seen.has(word.hanzi)) throw new Error(`course duplicate ${word.hanzi} in ${lesson.id}`)
+      seen.add(word.hanzi)
+      known.add(word.hanzi)
+      const count = [...word.hanzi].length
+      const parts = word.pinyin.split(/\s+/)
+      const erhua = word.hanzi.endsWith('儿') && count > 1 ? 1 : 0
+      if (parts.length !== count - erhua) throw new Error(`course syllables ${word.hanzi} ${word.pinyin}`)
+      if (process.env.VERBOSE) {
+        const auto = autoPinyin(word.hanzi, { toneSandhi: false }).toLowerCase()
+        const mine = word.pinyin.toLowerCase()
+        if (auto.replace(/\s+/g, '') !== mine.replace(/\s+/g, '')) console.log(`pinyin? ${lesson.id} ${word.hanzi}: ${word.pinyin} / авто ${auto}`)
+      }
+    }
+    const all = [...lesson.lines, ...lesson.dialog]
+    for (const line of all) {
+      lines += 1
+      if (!line.ru) throw new Error(`course ru ${lesson.id} ${line.text}`)
+      for (const token of line.tokens) {
+        if (!isPunct(token) && !known.has(token)) throw new Error(`course ${lesson.id}: «${token}» ещё не пройдено (${line.text})`)
+      }
+      if (!linePinyin(line)) throw new Error(`course pinyin ${lesson.id} ${line.text}`)
+    }
+    for (const word of lesson.words) {
+      if (!all.some((line) => line.tokens.some((token) => token.includes(word.hanzi)))) throw new Error(`course ${lesson.id}: «${word.hanzi}» не звучит в уроке`)
+    }
+    if (lesson.lines.length < 4) throw new Error(`course ${lesson.id}: мало фраз`)
+  }
+  console.log(`course ok lessons=${LESSONS.length} words=${seen.size} lines=${lines}`)
 }
 
 const samples = [

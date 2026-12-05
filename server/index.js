@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EdgeTTS } from 'edge-tts-universal'
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, '..')
 const dist = path.join(root, 'dist')
@@ -97,6 +97,36 @@ function speakRate(speed, modeHint, text) {
   return row.word
 }
 
+function escapeXml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+async function edgeAudio(text, voice, rate) {
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 6000, synthesisTimeoutMs: 8000 })
+  try {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+    const { audioStream } = tts.toStream(escapeXml(text), { rate })
+    const chunks = []
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), 9000)
+      const done = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      audioStream.on('data', (chunk) => chunks.push(chunk))
+      audioStream.on('end', done)
+      audioStream.on('close', done)
+      audioStream.on('error', (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+    })
+    return Buffer.concat(chunks)
+  } finally {
+    tts.close()
+  }
+}
+
 function synthesize(text, voice, rate) {
   const key = `${voice}|${rate}|${text}`
   const cached = audioCache.get(key)
@@ -108,12 +138,7 @@ function synthesize(text, voice, rate) {
     try {
       const again = audioCache.get(key)
       if (again) return again
-      const tts = new EdgeTTS(text, voice, { rate, volume: '+0%', pitch: '+0Hz' })
-      const result = await Promise.race([
-        tts.synthesize(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
-      ])
-      const buffer = Buffer.from(await result.audio.arrayBuffer())
+      const buffer = await edgeAudio(text, voice, rate)
       if (buffer.length < 200) throw new Error('empty-audio')
       audioCache.set(key, buffer)
       if (audioCache.size > 500) {

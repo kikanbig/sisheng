@@ -1,5 +1,7 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import { builtinLists, builtinWords } from '../data/catalog'
+import { COURSE_LIST_ID, COURSE_VERSION } from '../data/course'
+import type { VoiceProfile } from './tone'
 import type { BackupFile, DayStats, Settings, SrsCard, Word, WordList } from '../types'
 import { DEFAULT_VOICE } from './voices'
 
@@ -19,7 +21,7 @@ export const defaultSettings = (): Settings => ({
   newPerDay: 8,
   dailyGoal: 30,
   theme: 'paper',
-  studyLists: ['lesson1', 'lesson2', 'lesson3', 'lesson4', 'lesson5', 'lesson6', 'lesson7', 'lesson8', 'lesson9', 'lesson10', 'lesson11', 'hsk1'],
+  studyLists: [COURSE_LIST_ID],
   onboardingDone: false,
 })
 
@@ -71,7 +73,22 @@ async function init(): Promise<IDBPDatabase<Schema>> {
     await Promise.all(oldCards.map((card) => srs.delete(card.id)))
     await tx.objectStore('kv').put('printed-25-62-v1', 'lesson2Seed')
   }
-  if (freshLessons.length) {
+  const courseSeed = await tx.objectStore('kv').get('courseSeed')
+  if (courseSeed !== COURSE_VERSION) {
+    await Promise.all(builtinWords.filter((word) => word.listId === COURSE_LIST_ID).map((word) => words.put(word)))
+    await tx.objectStore('kv').put(COURSE_VERSION, 'courseSeed')
+  }
+  if (courseSeed === undefined) {
+    // Курс заменил программу по учебнику: в очередь идут его слова и свои списки,
+    // а списки учебника остаются в архиве вместе с накопленной памятью.
+    const saved = (await tx.objectStore('kv').get('settings')) as Settings | undefined
+    if (saved) {
+      const builtin = new Set([...builtinLists, ...extra.extraLists].map((list) => list.id))
+      const own = saved.studyLists.filter((id) => !builtin.has(id))
+      await tx.objectStore('kv').put({ ...saved, studyLists: [COURSE_LIST_ID, ...own] }, 'settings')
+    }
+  }
+  if (freshLessons.length && courseSeed !== undefined) {
     const saved = (await tx.objectStore('kv').get('settings')) as Settings | undefined
     const lessonIds = builtinLists.filter((list) => list.id.startsWith('lesson')).map((list) => list.id)
     if (saved) {
@@ -91,7 +108,7 @@ export function getDb() {
 
 export async function loadAll() {
   const db = await getDb()
-  const [words, lists, srs, settings, stats, newSeen, favorites, workbook] = await Promise.all([
+  const [words, lists, srs, settings, stats, newSeen, favorites, workbook, course, voice] = await Promise.all([
     db.getAll('words'),
     db.getAll('lists'),
     db.getAll('srs'),
@@ -100,6 +117,8 @@ export async function loadAll() {
     db.get('kv', 'newSeen') as Promise<Record<string, number> | undefined>,
     db.get('kv', 'favorites') as Promise<string[] | undefined>,
     db.get('kv', 'workbook') as Promise<Record<string, number> | undefined>,
+    db.get('kv', 'course') as Promise<CourseProgress | undefined>,
+    db.get('kv', 'voice') as Promise<VoiceState | undefined>,
   ])
   return {
     words,
@@ -110,7 +129,31 @@ export async function loadAll() {
     newSeen: newSeen ?? {},
     favorites: favorites ?? [],
     workbook: workbook ?? {},
+    course: course ?? {},
+    voice: voice ?? emptyVoice(),
   }
+}
+
+/** Пройденные уроки курса: когда и с какой точностью. */
+export type CourseProgress = Record<string, { at: number; score: number }>
+
+/** Голос ученика и счёт попыток по тонам и парам тонов: [удачно, всего]. */
+export type VoiceState = {
+  profile: VoiceProfile | null
+  tones: Record<string, [number, number]>
+  pairs: Record<string, [number, number]>
+}
+
+export const emptyVoice = (): VoiceState => ({ profile: null, tones: {}, pairs: {} })
+
+export async function saveCourse(progress: CourseProgress) {
+  const db = await getDb()
+  await db.put('kv', progress, 'course')
+}
+
+export async function saveVoice(voice: VoiceState) {
+  const db = await getDb()
+  await db.put('kv', voice, 'voice')
 }
 
 export async function saveFavorites(ids: string[]) {
@@ -186,6 +229,7 @@ export async function resetProgress() {
   await db.clear('srs')
   await db.put('kv', { streak: 0, lastStudy: '', days: {} }, 'stats')
   await db.put('kv', {}, 'newSeen')
+  await db.put('kv', {}, 'course')
 }
 
 export async function cacheAudio(key: string, blob: Blob) {
@@ -210,7 +254,7 @@ export async function exportBackup(): Promise<BackupFile> {
     version: 1,
     exportedAt: Date.now(),
     lists: data.lists.filter((list) => !list.builtin),
-    words: data.words.filter((word) => !word.id.startsWith('hsk:') && !word.id.startsWith('tone:')),
+    words: data.words.filter((word) => !word.id.startsWith('hsk:') && !word.id.startsWith('tone:') && !word.id.startsWith('c:')),
     srs: data.srs,
   }
 }
