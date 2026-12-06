@@ -12,6 +12,11 @@ import { Contour, Pinyin, syllableTone } from './Pinyin'
 import { SpeedPicker } from './Speed'
 import { StrokeQuiz, Strokes } from './Strokes'
 
+function nextVoice(id: string) {
+  const pool = VOICES.map((item) => item.id)
+  return pool[(Math.max(0, pool.indexOf(id)) + 1) % pool.length]
+}
+
 const MODE_TITLE = {
   read: 'Чтение',
   listen: 'Слух',
@@ -39,6 +44,8 @@ export function Session() {
   const voiced = useRef(-1)
   const misses = useRef(0)
   const voices = useRef(new Map<string, string>())
+  const listenTap = useRef<{ id: number; x: number; y: number } | null>(null)
+  const listenFromTouch = useRef(false)
 
   const item = session && session.index < session.items.length ? session.items[session.index] : null
 
@@ -60,6 +67,9 @@ export function Session() {
   useEffect(() => {
     if (!item || !session) return
     const audioMode = session.mode === 'tones' ? 'tones' : 'vocab'
+    // Кнопка «Слушать» произносит следующим голосом: его запись готовим заранее,
+    // чтобы первое нажатие не ждало сети.
+    prefetch(item.word.hanzi, nextVoice(voiceFor(item.word.id)), store.settings.speed, audioMode)
     for (const upcoming of session.items.slice(session.index + 1, session.index + 3)) {
       prefetch(upcoming.word.hanzi, voiceFor(upcoming.word.id), store.settings.speed, audioMode)
     }
@@ -148,13 +158,34 @@ export function Session() {
       .catch(() => setHint('Нажми кнопку звука ещё раз.'))
   }
 
+  function listenDown(event: React.PointerEvent) {
+    if (event.pointerType === 'mouse') return
+    listenTap.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  }
+
+  function listenUp(event: React.PointerEvent) {
+    const start = listenTap.current
+    listenTap.current = null
+    if (!start || start.id !== event.pointerId) return
+    if (Math.abs(event.clientX - start.x) > 14 || Math.abs(event.clientY - start.y) > 14) return
+    // На iPhone касание после прокрутки часто не порождает click. Звук запускаем с pointerup.
+    listenFromTouch.current = true
+    replay()
+  }
+
+  function listenClick() {
+    if (listenFromTouch.current) {
+      listenFromTouch.current = false
+      return
+    }
+    replay()
+  }
+
   function replay(text = word.hanzi) {
-    const pool = VOICES.map((item) => item.id)
-    const current = heardId || voiceFor(word.id)
-    const at = pool.indexOf(current)
-    const next = pool[(at + 1) % pool.length]
+    const next = nextVoice(heardId || voiceFor(word.id))
     setHeardId(next)
     play(text, next)
+    prefetch(text, nextVoice(next), store.settings.speed, audioMode)
   }
 
   function show() {
@@ -328,6 +359,8 @@ export function Session() {
         const blocked = blockedClick.current
         if (!blocked) return
         blockedClick.current = null
+        const target = event.target as HTMLElement
+        if (target.closest('button, a, input, textarea')) return
         const pointerId = 'pointerId' in event.nativeEvent ? Number(event.nativeEvent.pointerId) : 0
         if (pointerId && pointerId !== blocked.id) return
         if (event.timeStamp - blocked.at > 500) return
@@ -435,7 +468,13 @@ export function Session() {
           </div>
         )}
 
-        <button type="button" className="play" onClick={() => replay()}>
+        <button
+          type="button"
+          className="play"
+          onPointerDown={listenDown}
+          onPointerUp={listenUp}
+          onClick={listenClick}
+        >
           <span>Слушать</span>
           <small>
             {voice.name} · {voice.note}

@@ -19,7 +19,7 @@ const loading = new Map<string, Promise<string | undefined>>()
 let player: HTMLAudioElement | null = null
 let ticket = 0
 
-export type SpeakResult = 'neural' | 'device' | 'miss'
+export type SpeakResult = 'neural' | 'device' | 'miss' | 'cancelled'
 
 function element() {
   if (!player) {
@@ -30,46 +30,106 @@ function element() {
   return player
 }
 
-let silence: string | null = null
+let audioCtx: AudioContext | null = null
+let resumeTask: Promise<void> | null = null
+let bufferNode: AudioBufferSourceNode | null = null
+let bufferDone: (() => void) | null = null
+let primed = false
+const decoded = new Map<string, AudioBuffer>()
 
-function silentUrl() {
-  if (silence) return silence
-  const rate = 8000
-  const samples = 800
-  const buffer = new ArrayBuffer(44 + samples)
-  const view = new DataView(buffer)
-  const tag = (at: number, text: string) => [...text].forEach((char, index) => view.setUint8(at + index, char.charCodeAt(0)))
-  tag(0, 'RIFF')
-  view.setUint32(4, 36 + samples, true)
-  tag(8, 'WAVE')
-  tag(12, 'fmt ')
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true)
-  view.setUint16(22, 1, true)
-  view.setUint32(24, rate, true)
-  view.setUint32(28, rate, true)
-  view.setUint16(32, 1, true)
-  view.setUint16(34, 8, true)
-  tag(36, 'data')
-  view.setUint32(40, samples, true)
-  new Uint8Array(buffer, 44).fill(128)
-  silence = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }))
-  return silence
+function context() {
+  if (typeof window === 'undefined') return null
+  const Ctor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Ctor) return null
+  if (!audioCtx) audioCtx = new Ctor()
+  return audioCtx
+}
+
+function stopBuffer() {
+  const release = bufferDone
+  bufferDone = null
+  if (bufferNode) {
+    bufferNode.onended = null
+    try {
+      bufferNode.stop()
+    } catch {
+      // узел уже доиграл
+    }
+    bufferNode.disconnect()
+    bufferNode = null
+  }
+  release?.()
 }
 
 export function unlockAudio() {
-  const audio = element()
-  if (!audio.paused) return
-  // Safari на iPhone разрешает отложенное воспроизведение только пока тот же
-  // audio-элемент уже запущен касанием. Держим тишину по кругу, пока TTS
-  // загружается; playUrl ниже заменит её настоящей записью.
-  audio.loop = true
-  audio.src = silentUrl()
-  void audio.play().catch(() => undefined)
+  const ctx = context()
+  if (!ctx) return
+  // iPhone пускает звук только после касания. Контекст, запущенный в жесте,
+  // потом играет и запись, которая догрузилась уже после жеста.
+  if (ctx.state !== 'running') resumeTask = ctx.resume().then(() => undefined).catch(() => undefined)
+  if (primed) return
+  try {
+    const silence = ctx.createBuffer(1, 1, ctx.sampleRate || 44100)
+    const node = ctx.createBufferSource()
+    node.buffer = silence
+    node.connect(ctx.destination)
+    node.start()
+    primed = true
+  } catch {
+    // контекст ещё закрыт — следующее касание попробует снова
+  }
+}
+
+async function runningContext() {
+  const ctx = context()
+  if (!ctx) return null
+  if (ctx.state !== 'running' && resumeTask) await resumeTask
+  if (ctx.state === 'suspended') {
+    try {
+      await ctx.resume()
+    } catch {
+      return null
+    }
+  }
+  return ctx.state === 'running' ? ctx : null
+}
+
+async function playBuffer(url: string, mine: number) {
+  const ctx = await runningContext()
+  if (!ctx || mine !== ticket) return false
+  try {
+    let buffer = decoded.get(url)
+    if (!buffer) {
+      const data = await fetch(url).then((response) => response.arrayBuffer())
+      if (mine !== ticket) return false
+      buffer = await ctx.decodeAudioData(data.slice(0))
+      decoded.set(url, buffer)
+    }
+    if (mine !== ticket) return false
+    stopBuffer()
+    if (player) {
+      player.loop = false
+      player.pause()
+    }
+    const node = ctx.createBufferSource()
+    node.buffer = buffer
+    node.connect(ctx.destination)
+    bufferNode = node
+    const ended = new Promise<void>((resolve) => {
+      bufferDone = resolve
+      node.onended = () => resolve()
+    })
+    node.start()
+    await ended
+    return mine === ticket
+  } catch {
+    return false
+  }
 }
 
 export function stopSpeech() {
   ticket += 1
+  stopBuffer()
   if (player) {
     player.loop = false
     player.pause()
@@ -239,6 +299,15 @@ export function prefetch(text: string, voiceId: string, speed: Speed, mode: 'ton
   void loadUrl(key, first, voiceId, speed, mode, null).catch(() => undefined)
 }
 
+async function playNeural(url: string, mine: number) {
+  if (mine !== ticket) return false
+  if (await playBuffer(url, mine)) return true
+  if (mine !== ticket) return false
+  const played = await playUrl(url, mine)
+  if (played) await waitEnded(mine)
+  return played && mine === ticket
+}
+
 async function speakPiece(
   text: string,
   voiceId: string,
@@ -249,38 +318,18 @@ async function speakPiece(
   const { phrase, key } = cacheKey(text, voiceId, speed, mode)
   const known = memory.get(key)
   if (known) {
-    if (await playUrl(known, mine)) {
-      await waitEnded(mine)
-      return mine === ticket ? 'neural' : 'miss'
-    }
+    if (await playNeural(known, mine)) return mine === ticket ? 'neural' : 'miss'
     return (await deviceSpeak(text, speed, phrase, mine)) ? 'device' : 'miss'
   }
-  // iOS пускает звук только из касания, а загрузка его прерывает: будим плеер тишиной сразу
-  unlockAudio()
-  let usedDevice = false
-  let deviceDone = Promise.resolve(false)
-  const pending = loadUrl(key, text, voiceId, speed, mode, mine)
-  const timer = window.setTimeout(() => {
-    if (mine !== ticket || usedDevice) return
-    usedDevice = true
-    deviceDone = deviceSpeak(text, speed, phrase, mine)
-  }, 800)
+  let url: string | undefined
   try {
-    const url = await withTimeout(pending, 6500)
-    if (mine !== ticket) return 'miss'
-    if (!usedDevice) {
-      window.clearTimeout(timer)
-      if (url && (await playUrl(url, mine))) {
-        await waitEnded(mine)
-        return mine === ticket ? 'neural' : 'miss'
-      }
-    }
+    url = await withTimeout(loadUrl(key, text, voiceId, speed, mode, mine), 6500)
   } catch {
-    window.clearTimeout(timer)
-    if (mine !== ticket) return 'miss'
+    url = undefined
   }
-  if (!usedDevice) return (await deviceSpeak(text, speed, phrase, mine)) ? 'device' : 'miss'
-  return (await deviceDone) ? 'device' : 'miss'
+  if (mine !== ticket) return 'miss'
+  if (url && (await playNeural(url, mine))) return mine === ticket ? 'neural' : 'miss'
+  return (await deviceSpeak(text, speed, phrase, mine)) ? 'device' : 'miss'
 }
 
 export async function speak(
@@ -291,12 +340,20 @@ export async function speak(
 ): Promise<SpeakResult> {
   const clean = text.trim()
   if (!clean) return 'miss'
+  unlockAudio()
   if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel()
   const mine = ++ticket
+  stopBuffer()
+  if (player) {
+    player.loop = false
+    player.pause()
+  }
   let result: SpeakResult = 'miss'
   for (const piece of speechPieces(clean)) {
-    if (mine !== ticket) return result
+    if (mine !== ticket) return 'cancelled'
     const part = await speakPiece(piece, voiceId, speed, mode, mine)
+    // Новое касание «Слушать» отменило эту запись: это не сбой, повторять её не нужно.
+    if (mine !== ticket) return 'cancelled'
     if (part === 'neural') result = 'neural'
     else if (part === 'device' && result !== 'neural') result = 'device'
   }

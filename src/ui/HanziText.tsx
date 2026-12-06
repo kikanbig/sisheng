@@ -5,6 +5,17 @@ import { Pinyin } from './Pinyin'
 type Known = { hanzi: string; pinyin: string }
 type Piece = { kind: 'text'; text: string } | { kind: 'zh'; hanzi: string; pinyin: string }
 
+function makeSegmenter() {
+  try {
+    if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) return new Intl.Segmenter('zh-Hans', { granularity: 'word' })
+  } catch {
+    // в старом браузере длинная фраза режется кусками ниже
+  }
+  return null
+}
+
+const segmenter = makeSegmenter()
+
 const TONE = /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/u
 const NEUTRAL = new Set(['a', 'ba', 'de', 'la', 'le', 'ma', 'me', 'men', 'ne', 'r', 'wa', 'ya', 'zhe', 'zi'])
 const ALONE: Record<string, string> = { 了: 'le' }
@@ -23,6 +34,31 @@ function readingOf(hanzi: string, hint: string, known?: Known) {
   if (fromModel) return fromModel
   if (ALONE[hanzi]) return ALONE[hanzi]
   return pinyin(hanzi, { toneType: 'symbol', segmentit: 2 }).replace(/\s+/g, ' ').trim()
+}
+
+function splitZh(hanzi: string, reading: string, known?: Known) {
+  const chars = [...hanzi]
+  if (chars.length < 2) return [{ hanzi, pinyin: reading }]
+  const syllables = reading.split(/\s+/).filter(Boolean)
+  const aligned = syllables.length === chars.length
+  let words = [hanzi]
+  if (segmenter) {
+    const parts = [...segmenter.segment(hanzi)]
+      .map((part) => part.segment)
+      .filter((part) => /\p{Script=Han}/u.test(part))
+    if (parts.length > 1 && parts.join('') === hanzi) words = parts
+  }
+  if (words.length === 1 && chars.length > 6) {
+    words = []
+    for (let index = 0; index < chars.length; index += 4) words.push(chars.slice(index, index + 4).join(''))
+  }
+  let at = 0
+  return words.map((word) => {
+    const count = [...word].length
+    const pinyin = aligned ? syllables.slice(at, at + count).join(' ') : readingOf(word, '', known)
+    at += count
+    return { hanzi: word, pinyin }
+  })
 }
 
 function pieces(text: string, known?: Known): Piece[] {
@@ -45,7 +81,9 @@ function pieces(text: string, known?: Known): Piece[] {
       hint = bare[1]
       cursor += bare[0].length
     }
-    out.push({ kind: 'zh', hanzi, pinyin: readingOf(hanzi, hint, known) })
+    for (const part of splitZh(hanzi, readingOf(hanzi, hint, known), known)) {
+      out.push({ kind: 'zh', hanzi: part.hanzi, pinyin: part.pinyin })
+    }
     last = cursor
   }
   if (last < text.length) out.push({ kind: 'text', text: text.slice(last) })
