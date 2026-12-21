@@ -29,100 +29,258 @@ export function micSupported() {
 }
 
 type AudioCtor = typeof AudioContext
+type Session = { type: string }
 
 function contextCtor(): AudioCtor | null {
   const scope = window as unknown as { AudioContext?: AudioCtor; webkitAudioContext?: AudioCtor }
   return scope.AudioContext ?? scope.webkitAudioContext ?? null
 }
 
+function audioSession(): Session | null {
+  const nav = navigator as Navigator & { audioSession?: Session }
+  return nav.audioSession ?? null
+}
+
+function setSession(type: 'auto' | 'play-and-record') {
+  const session = audioSession()
+  if (!session) return
+  try {
+    session.type = type
+  } catch {
+    // старый Safari без переключения сессии
+  }
+}
+
+let shared: AudioContext | null = null
+
+/**
+ * Вызывать синхронно из касания, до любого await. Иначе iPhone оставляет
+ * звуковую сессию в режиме «только слушать» (после образца диктора) и микрофон
+ * отдаёт тишину, хотя кнопка уже пишет «Говори».
+ */
+export function armMic() {
+  setSession('play-and-record')
+  const Ctor = contextCtor()
+  if (!Ctor) return
+  if (!shared || shared.state === 'closed') shared = new Ctor()
+  if (shared.state !== 'running') void shared.resume().catch(() => undefined)
+}
+
+async function openMic() {
+  const raw: MediaTrackConstraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    channelCount: { ideal: 1 },
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: raw })
+  } catch (error) {
+    if (mapError(error) !== 'failed') throw error
+    return navigator.mediaDevices.getUserMedia({ audio: true })
+  }
+}
+
+function mapError(error: unknown): MicError {
+  const name = (error as DOMException)?.name
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied'
+  if (name === 'NotFoundError') return 'missing'
+  return 'failed'
+}
+
+function pickMime() {
+  if (typeof MediaRecorder === 'undefined') return null
+  for (const type of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']) {
+    if (MediaRecorder.isTypeSupported(type)) return type
+  }
+  return ''
+}
+
+function rmsOf(samples: Float32Array) {
+  let sum = 0
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i]
+  return samples.length ? Math.sqrt(sum / samples.length) : 0
+}
+
+/** Речь по абсолютному порогу: долгий гласный без паузы тоже считается голосом. */
+function trimSpeech(samples: Float32Array): Take {
+  const frame = 320
+  const loud: number[] = []
+  for (let i = 0; i < samples.length; i += frame) {
+    loud.push(rmsOf(samples.subarray(i, Math.min(samples.length, i + frame))))
+  }
+  const sorted = [...loud].sort((a, b) => a - b)
+  const noise = sorted[Math.floor(sorted.length * 0.1)] ?? 0
+  const gate = Math.min(0.06, Math.max(0.015, noise * 2.2))
+  let first = -1
+  let last = -1
+  for (let i = 0; i < loud.length; i += 1) {
+    if (loud[i] <= gate) continue
+    if (first < 0) first = i
+    last = i
+  }
+  if (first < 0 || last - first < 2) return { samples, heard: false }
+  const pad = Math.round(PITCH_RATE * 0.25)
+  const from = Math.max(0, first * frame - pad)
+  const to = Math.min(samples.length, (last + 1) * frame + pad)
+  return { samples: samples.subarray(from, to), heard: true }
+}
+
+async function decodeTake(context: AudioContext, blob: Blob): Promise<Take> {
+  if (blob.size < 80) return { samples: new Float32Array(0), heard: false }
+  const bytes = await blob.arrayBuffer()
+  const decoded = await context.decodeAudioData(bytes.slice(0))
+  const channel = decoded.getChannelData(0)
+  return trimSpeech(resample(channel, decoded.sampleRate, PITCH_RATE))
+}
+
+function levelOf(analyser: AnalyserNode, bins: Uint8Array) {
+  analyser.getByteTimeDomainData(bins as Uint8Array<ArrayBuffer>)
+  let sum = 0
+  for (let i = 0; i < bins.length; i += 1) {
+    const value = (bins[i] - 128) / 128
+    sum += value * value
+  }
+  return Math.sqrt(sum / bins.length)
+}
+
 /** Начинает запись. Вызывать прямо из касания: иначе браузер не даст микрофон. */
 export async function record(options: Options = {}): Promise<Recording> {
   const Ctor = contextCtor()
   if (!micSupported() || !Ctor) throw 'missing' satisfies MicError
+  armMic()
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    })
+    stream = await openMic()
   } catch (error) {
-    const name = (error as DOMException)?.name
-    throw (name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : name === 'NotFoundError' ? 'missing' : 'failed') satisfies MicError
+    setSession('auto')
+    throw mapError(error)
   }
 
-  const context = new Ctor()
-  if (context.state === 'suspended') await context.resume().catch(() => undefined)
+  const context = shared && shared.state !== 'closed' ? shared : new Ctor()
+  shared = context
+  if (context.state !== 'running') await context.resume().catch(() => undefined)
+
   const source = context.createMediaStreamSource(stream)
-  const node = context.createScriptProcessor(2048, 1, 1)
+  const analyser = context.createAnalyser()
+  analyser.fftSize = 2048
   const mute = context.createGain()
   mute.gain.value = 0
+  source.connect(analyser)
+  analyser.connect(mute)
+  mute.connect(context.destination)
 
-  const rate = context.sampleRate
+  const mime = pickMime()
+  let recorder: MediaRecorder | null = null
+  const pieces: Blob[] = []
+  if (mime !== null) {
+    try {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) pieces.push(event.data)
+      }
+      recorder.onstop = () => window.setTimeout(() => void conclude(), 30)
+      recorder.start()
+    } catch {
+      recorder = null
+    }
+  }
+
   const chunks: Float32Array[] = []
+  let processor: ScriptProcessorNode | null = null
+  if (!recorder) {
+    processor = context.createScriptProcessor(2048, 1, 1)
+    processor.onaudioprocess = (event) => {
+      const input = event.inputBuffer.getChannelData(0)
+      chunks.push(new Float32Array(input))
+      event.outputBuffer.getChannelData(0).fill(0)
+    }
+    source.connect(processor)
+    processor.connect(mute)
+  }
+
+  const bins = new Uint8Array(analyser.fftSize)
   const maxSeconds = options.maxSeconds ?? 6
-  let total = 0
-  let noise = Infinity
-  let speechAt = -1
+  const started = performance.now()
+  let noise = 0.005
+  let heardAt = -1
   let lastLoud = -1
-  let finished = false
+  let settled = false
   let finish: (take: Take) => void = () => undefined
   const done = new Promise<Take>((resolve) => {
     finish = resolve
   })
 
-  const stop = () => {
-    if (finished) return
-    finished = true
-    node.onaudioprocess = null
+  const release = () => {
+    window.clearInterval(timer)
+    window.clearTimeout(watchdog)
+    processor?.disconnect()
     try {
       source.disconnect()
-      node.disconnect()
+      analyser.disconnect()
       mute.disconnect()
     } catch {
       // узлы уже разобраны
     }
     stream.getTracks().forEach((track) => track.stop())
-    void context.close().catch(() => undefined)
-
-    const all = new Float32Array(total)
-    let at = 0
-    for (const chunk of chunks) {
-      all.set(chunk, at)
-      at += chunk.length
-    }
-    // Оставляем речь с запасом по краям: тишина до и после судье ни к чему.
-    const pad = Math.round(rate * 0.3)
-    const from = speechAt < 0 ? 0 : Math.max(0, speechAt - pad)
-    const to = lastLoud < 0 ? total : Math.min(total, lastLoud + pad)
-    finish({ samples: resample(all.subarray(from, to), rate, PITCH_RATE), heard: speechAt >= 0 })
   }
 
-  node.onaudioprocess = (event) => {
-    if (finished) return
-    const input = event.inputBuffer.getChannelData(0)
-    const copy = new Float32Array(input)
-    let sum = 0
-    for (let i = 0; i < copy.length; i += 1) sum += copy[i] * copy[i]
-    const rms = Math.sqrt(sum / copy.length)
-    // Первые доли секунды микрофон «просыпается» и щёлкает: в запись их не берём.
-    const seconds = total / rate
-    chunks.push(copy)
-    total += copy.length
-    options.onLevel?.(Math.min(1, rms * 9))
-    if (seconds > 0.12) noise = Math.min(noise, Math.max(rms, 0.0008))
-    const gate = Math.max(0.014, (Number.isFinite(noise) ? noise : 0.004) * 3.2)
-    if (seconds > 0.15 && rms > gate) {
-      if (speechAt < 0) speechAt = Math.max(0, total - copy.length * 2)
-      lastLoud = total
+  const conclude = async () => {
+    if (settled) return
+    settled = true
+    release()
+    try {
+      let take: Take
+      if (recorder && pieces.length) {
+        take = await decodeTake(context, new Blob(pieces, { type: recorder.mimeType || mime || 'audio/mp4' }))
+      } else if (chunks.length) {
+        const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+        const all = new Float32Array(total)
+        let at = 0
+        for (const chunk of chunks) {
+          all.set(chunk, at)
+          at += chunk.length
+        }
+        take = trimSpeech(resample(all, context.sampleRate, PITCH_RATE))
+      } else {
+        take = { samples: new Float32Array(0), heard: false }
+      }
+      finish(take)
+    } catch {
+      finish({ samples: new Float32Array(0), heard: false })
+    } finally {
+      if (shared === context) shared = null
+      void context.close().catch(() => undefined)
+      setSession('auto')
     }
-    const quiet = lastLoud < 0 ? 0 : (total - lastLoud) / rate
-    if (speechAt >= 0 && quiet > 0.75) stop()
-    else if (speechAt < 0 && seconds > 4.5) stop()
+  }
+
+  const stop = () => {
+    if (settled) return
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop()
+      return
+    }
+    void conclude()
+  }
+
+  const timer = window.setInterval(() => {
+    const rms = levelOf(analyser, bins)
+    const seconds = (performance.now() - started) / 1000
+    options.onLevel?.(Math.min(1, rms * 8))
+    // Тихие кадры двигают пол, громкий гласный — нет: иначе порог вырастает выше голоса.
+    if (rms < 0.02) noise = Math.min(0.02, noise * 0.8 + rms * 0.2)
+    const gate = Math.min(0.05, Math.max(0.015, noise * 2.5))
+    if (seconds > 0.2 && rms > gate) {
+      if (heardAt < 0) heardAt = seconds
+      lastLoud = seconds
+    }
+    const quiet = lastLoud < 0 ? 0 : seconds - lastLoud
+    if (heardAt >= 0 && quiet > 0.7) stop()
     else if (seconds > maxSeconds) stop()
-  }
+  }, 50)
+  const watchdog = window.setTimeout(() => stop(), (maxSeconds + 0.6) * 1000)
 
-  source.connect(node)
-  node.connect(mute)
-  mute.connect(context.destination)
   options.onStart?.()
   return { done, stop }
 }

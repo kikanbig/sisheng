@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { speak, stopSpeech, unlockAudio } from '../lib/audio'
-import { micSupported, record, takeUrl, type MicError, type Recording } from '../lib/mic'
+import { armMic, micSupported, record, takeUrl, type MicError, type Recording } from '../lib/mic'
 import { syllables, toneOf } from '../lib/pinyin'
 import { trackPitch } from '../lib/pitch'
 import { judge, learnVoice, levelOf, scaleOf, surfaceTones, type Mark, type Verdict } from '../lib/tone'
@@ -86,6 +86,8 @@ export function ToneCoach({
       return
     }
     if (phase !== 'idle') return
+    // До любого ожидания: iPhone иначе оставляет микрофон в режиме «только слушать».
+    armMic()
     stopSpeech()
     setError('')
     setPhase('arming')
