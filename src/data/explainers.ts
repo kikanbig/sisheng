@@ -1,3 +1,5 @@
+import { MORE } from './explainers-more.ts'
+
 export type ExplainBeat = {
   hanzi: string
   pinyin: string
@@ -15,6 +17,7 @@ export type Explainer = {
   id: string
   title: string
   lead: string
+  keys: string[]
   beats: ExplainBeat[]
 }
 
@@ -22,6 +25,7 @@ export const EXPLAINERS: Explainer[] = [
   {
     id: 'xihuan',
     title: 'Чем заменить 我喜欢',
+    keys: ['喜欢'],
     lead: '喜欢 — обычное «нравится». Дальше чувство сильнее, а последние фразы звучат разговорно.',
     beats: [
       {
@@ -90,12 +94,41 @@ export const EXPLAINERS: Explainer[] = [
   },
 ]
 
+const EXTRA: Explainer[] = MORE.map((item) => ({
+  id: item.id,
+  title: item.title,
+  lead: item.lead,
+  keys: item.keys,
+  beats: item.beats.map(([hanzi, pinyin, ru, example, examplePinyin, exampleRu, note, strength, talk]) => ({
+    hanzi,
+    pinyin,
+    ru,
+    example,
+    examplePinyin,
+    exampleRu,
+    note,
+    strength,
+    talk,
+  })),
+}))
+
+EXPLAINERS.push(...EXTRA)
+
 export function explainerById(id: string) {
   return EXPLAINERS.find((item) => item.id === id)
 }
 
-/** Разбор показывается у слова и у фразы, где это слово стоит. */
+/** Разбор показывается у слова и у фразы. Если подходит несколько, берётся самый длинный ключ. */
 export function explainerFor(hanzi: string) {
-  if (hanzi.includes('喜欢')) return EXPLAINERS[0]
-  return undefined
+  let best: Explainer | undefined
+  let bestLen = 0
+  for (const item of EXPLAINERS) {
+    for (const key of item.keys) {
+      if (key.length > bestLen && hanzi.includes(key)) {
+        best = item
+        bestLen = key.length
+      }
+    }
+  }
+  return best
 }

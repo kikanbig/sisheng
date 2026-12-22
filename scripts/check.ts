@@ -5,6 +5,7 @@ import { freshCard, reviewCard } from '../src/lib/srs.ts'
 import { pinyin as autoPinyin } from 'pinyin-pro'
 import { LESSONS, isPunct, linePinyin } from '../src/data/course.ts'
 import { curated } from '../src/data/hsk23.ts'
+import { EXPLAINERS } from '../src/data/explainers.ts'
 
 const hsk = builtinWords.filter((word) => word.listId === 'hsk1')
 const phrases = builtinWords.filter((word) => /^hskp\d$/.test(word.listId))
@@ -173,4 +174,20 @@ if (process.env.VERBOSE) {
   }
 }
 
-console.log(`ok hsk1=${hsk.length} hsk2=${curated[2].length} hsk3=${curated[3].length} phrases=${phrases.length} tones=${tones.length} hsk2to6=${hskRows.length}`)
+if (EXPLAINERS.length !== 101) throw new Error(`разборов ${EXPLAINERS.length}, нужно 101`)
+const explainIds = new Set<string>()
+for (const item of EXPLAINERS) {
+  if (explainIds.has(item.id)) throw new Error(`повтор разбора ${item.id}`)
+  explainIds.add(item.id)
+  if (!item.title || !item.lead || item.keys.length === 0 || item.beats.length < 4) throw new Error(`пустой разбор ${item.id}`)
+  for (const beat of item.beats) {
+    if (!beat.hanzi || !beat.pinyin || !beat.ru || !beat.example || !beat.examplePinyin || !beat.exampleRu || !beat.note) {
+      throw new Error(`пустая строка ${item.id}`)
+    }
+    checkReading(item.id, beat.hanzi, beat.pinyin)
+    checkReading(`${item.id} пример`, beat.example, beat.examplePinyin)
+  }
+}
+if (misread.length) throw new Error(`пиньинь разборов:\n${misread.join('\n')}`)
+
+console.log(`ok hsk1=${hsk.length} hsk2=${curated[2].length} hsk3=${curated[3].length} phrases=${phrases.length} tones=${tones.length} hsk2to6=${hskRows.length} explainers=${EXPLAINERS.length}`)

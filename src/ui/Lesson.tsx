@@ -74,7 +74,7 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
   const [right, setRight] = useState(0)
   const [asked, setAsked] = useState(0)
   const [done, setDone] = useState(false)
-  const [explain, setExplain] = useState(false)
+  const [explain, setExplain] = useState('')
   const step = steps[index]
   const voice = store.settings.voice
   const speed = store.settings.speed
@@ -223,15 +223,15 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
                   const item = explainerFor(step.word.hanzi)
                   if (!item) return
                   primeExplainer(item.beats[0].example, voice, speed)
-                  setExplain(true)
+                  setExplain(item.id)
                 }}
               >
-                Разбор: чем заменить 我喜欢
+                {explainerFor(step.word.hanzi)?.title}
               </button>
             )}
           </div>
         )}
-        {explain && <Explainer id="xihuan" onClose={() => setExplain(false)} />}
+        {explain && <Explainer id={explain} onClose={() => setExplain('')} />}
 
         {step.kind === 'pick' && <PickStep step={step} solved={solved} onAnswer={answer} onHear={() => void say(step.word.hanzi)} />}
 

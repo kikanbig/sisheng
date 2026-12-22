@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { explainerById, explainerFor, type Explainer as ExplainerData } from '../data/explainers'
+import { EXPLAINERS, explainerById, explainerFor, type Explainer as ExplainerData } from '../data/explainers'
 import { prefetch, speak, stopSpeech, unlockAudio } from '../lib/audio'
 import { useStore } from '../store'
 import type { Speed } from '../types'
@@ -37,10 +37,49 @@ export function ExplainButton({ hanzi }: { hanzi: string }) {
           setOpen(true)
         }}
       >
-        Разбор: чем заменить 我喜欢
+        {item.title}
       </button>
       {open && <Explainer id={item.id} onClose={() => setOpen(false)} />}
     </>
+  )
+}
+
+export function ExplainerCatalog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: string) => void }) {
+  const store = useStore()
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const rows = EXPLAINERS.filter((item) => !needle || `${item.title} ${item.beats[0].hanzi}`.toLowerCase().includes(needle))
+  return createPortal(
+    <div className="explainer" role="dialog" aria-modal="true" aria-label="Разборы">
+      <header className="explainer-top">
+        <button type="button" className="lesson-close" onClick={onClose} aria-label="Закрыть список">
+          ✕
+        </button>
+        <p className="eyebrow">разборы</p>
+        <span className="fine">{EXPLAINERS.length}</span>
+      </header>
+      <div className="explain-list">
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти разбор" aria-label="Найти разбор" />
+        {rows.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="explain-row"
+            onClick={() => {
+              primeExplainer(item.beats[0].example, store.settings.voice, store.settings.speed)
+              onOpen(item.id)
+            }}
+          >
+            <b className="hanzi">{item.beats[0].hanzi}</b>
+            <span>
+              <b>{item.title}</b>
+              <small>{item.lead}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>,
+    document.body,
   )
 }
 
