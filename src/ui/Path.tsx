@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { COURSE_LIST_ID, LESSONS, STAGES } from '../data/course'
+import { EXPLAINERS } from '../data/explainers'
 import { unlockAudio } from '../lib/audio'
 import { dayWord, todayKey } from '../lib/srs'
 import { useStore } from '../store'
 import type { Mode } from '../types'
-import { Explainer } from './Explainer'
+import { Explainer, primeExplainer } from './Explainer'
 import { Ring } from './Ring'
 
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
@@ -118,7 +119,14 @@ export function Path() {
         </button>
       </div>
 
-      <button type="button" className="ghost explain-launch" onClick={() => { unlockAudio(); setExplain(true) }}>
+      <button
+        type="button"
+        className="ghost explain-launch"
+        onClick={() => {
+          primeExplainer(EXPLAINERS[0].beats[0].example, store.settings.voice, store.settings.speed)
+          setExplain(true)
+        }}
+      >
         <b>Разбор: чем заменить 我喜欢</b>
         <small>от «нравится» до «заходит» · полминуты</small>
       </button>

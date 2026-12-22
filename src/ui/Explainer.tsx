@@ -3,9 +3,26 @@ import { createPortal } from 'react-dom'
 import { explainerById, explainerFor, type Explainer as ExplainerData } from '../data/explainers'
 import { prefetch, speak, stopSpeech, unlockAudio } from '../lib/audio'
 import { useStore } from '../store'
+import type { Speed } from '../types'
 import { Pinyin } from './Pinyin'
 
+let primed: { text: string; done: Promise<unknown> } | null = null
+
+/** Звук первой фразы запускается в самом нажатии: иначе iPhone его не пустит. */
+export function primeExplainer(text: string, voice: string, speed: Speed) {
+  unlockAudio()
+  stopSpeech()
+  primed = { text, done: speak(text, voice, speed === 'brisk' ? 'clear' : speed) }
+}
+
+function takePrime(text: string) {
+  const current = primed
+  primed = null
+  return current && current.text === text ? current.done : null
+}
+
 export function ExplainButton({ hanzi }: { hanzi: string }) {
+  const store = useStore()
   const item = explainerFor(hanzi)
   const [open, setOpen] = useState(false)
   if (!item) return null
@@ -16,8 +33,7 @@ export function ExplainButton({ hanzi }: { hanzi: string }) {
         className="ghost"
         onClick={(event) => {
           event.stopPropagation()
-          unlockAudio()
-          stopSpeech()
+          primeExplainer(item.beats[0].example, store.settings.voice, store.settings.speed)
           setOpen(true)
         }}
       >
@@ -37,40 +53,49 @@ export function Explainer({ id, onClose }: { id: string; onClose: () => void }) 
 function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () => void }) {
   const store = useStore()
   const [index, setIndex] = useState(0)
-  const [paused, setPaused] = useState(false)
   const [done, setDone] = useState(false)
   const beat = data.beats[index]
   const voice = store.settings.voice
   const speed = store.settings.speed === 'brisk' ? 'clear' : store.settings.speed
   const timer = useRef(0)
+  const live = useRef(true)
 
   useEffect(() => {
+    live.current = true
     data.beats.forEach((item) => prefetch(item.example, voice, speed))
-    return () => stopSpeech()
-  }, [data, voice, speed])
-
-  useEffect(() => {
-    if (done || paused || !beat) return
-    let live = true
-    unlockAudio()
-    void speak(beat.example, voice, speed).finally(() => {
-      if (!live) return
-      window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => {
-        if (index + 1 >= data.beats.length) setDone(true)
-        else setIndex((value) => value + 1)
-      }, 1100)
-    })
     return () => {
-      live = false
+      live.current = false
       window.clearTimeout(timer.current)
       stopSpeech()
     }
-  }, [beat, done, paused, index, data.beats.length, voice, speed])
+  }, [data, voice, speed])
+
+  function advance() {
+    if (index + 1 >= data.beats.length) setDone(true)
+    else setIndex((value) => value + 1)
+  }
+
+  function afterSpeech(playback: Promise<unknown>) {
+    window.clearTimeout(timer.current)
+    void playback.then((result) => {
+      if (!live.current || result === 'cancelled') return
+      timer.current = window.setTimeout(advance, 1100)
+    })
+  }
+
+  useEffect(() => {
+    if (done || !beat) return
+    const already = takePrime(beat.example)
+    const playback = already ?? speak(beat.example, voice, speed)
+    afterSpeech(playback)
+    return () => window.clearTimeout(timer.current)
+    // advance depends on index; the beat is enough to restart the phrase.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beat, done, voice, speed])
 
   function hear() {
     unlockAudio()
-    void speak(beat.example, voice, speed)
+    afterSpeech(speak(beat.example, voice, speed))
   }
 
   function close() {
@@ -108,12 +133,7 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
         </div>
       ) : (
         <>
-          <button
-            type="button"
-            className="explainer-stage"
-            onClick={() => setPaused((value) => !value)}
-            aria-label={paused ? 'Продолжить разбор' : 'Пауза'}
-          >
+          <button type="button" className="explainer-stage" onClick={hear} aria-label={`Слушать: ${beat.example}`}>
             <p className="fine explainer-lead">{index === 0 ? data.lead : beat.note}</p>
             <span key={beat.hanzi} className="explainer-hanzi hanzi">
               {beat.hanzi}
@@ -132,7 +152,7 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
                 <i key={item.hanzi} data-on={item.strength <= beat.strength || undefined} />
               ))}
             </span>
-            <small className="explainer-hint">{paused ? 'Пауза. Нажми, чтобы продолжить.' : 'Нажми, чтобы остановить.'}</small>
+            <small className="explainer-hint">Нажми на карточку, чтобы услышать ещё раз.</small>
           </button>
 
           <footer className="explainer-foot">
@@ -143,12 +163,14 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
               type="button"
               className="primary"
               onClick={() => {
-                stopSpeech()
-                if (index + 1 >= data.beats.length) setDone(true)
-                else {
-                  setPaused(false)
-                  setIndex((value) => value + 1)
+                const next = data.beats[index + 1]
+                if (!next) {
+                  stopSpeech()
+                  setDone(true)
+                  return
                 }
+                primeExplainer(next.example, voice, speed)
+                setIndex((value) => value + 1)
               }}
             >
               {index + 1 >= data.beats.length ? 'Шкала' : 'Дальше'}

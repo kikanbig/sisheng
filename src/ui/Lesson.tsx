@@ -6,7 +6,7 @@ import { VOICES } from '../lib/voices'
 import { useStore } from '../store'
 import type { Speed } from '../types'
 import { Pinyin } from './Pinyin'
-import { Explainer } from './Explainer'
+import { Explainer, primeExplainer } from './Explainer'
 import { ToneCoach } from './ToneCoach'
 
 type Step =
@@ -216,7 +216,16 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
               Написать по чертам
             </button>
             {explainerFor(step.word.hanzi) && (
-              <button type="button" className="ghost" onClick={() => { stopSpeech(); setExplain(true) }}>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  const item = explainerFor(step.word.hanzi)
+                  if (!item) return
+                  primeExplainer(item.beats[0].example, voice, speed)
+                  setExplain(true)
+                }}
+              >
                 Разбор: чем заменить 我喜欢
               </button>
             )}
