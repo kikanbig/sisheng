@@ -1349,6 +1349,7 @@ input:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 4px co
   animation: rise 0.55s var(--ease-out) 0.46s backwards;
 }
 .explainer-example .hanzi { font-size: 1.15rem; }
+.explainer-example .pinyin { font-size: 0.95rem; }
 .explainer-example small { color: var(--muted); }
 .explainer-stage em {
   font-style: normal;

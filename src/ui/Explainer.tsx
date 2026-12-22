@@ -143,6 +143,7 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
             {beat.example.replace(/[。！？]/g, '') !== beat.hanzi && (
               <span className="explainer-example">
                 <b className="hanzi">{beat.example}</b>
+                <Pinyin text={beat.examplePinyin} />
                 <small>{beat.exampleRu}</small>
               </span>
             )}
