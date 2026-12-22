@@ -6,6 +6,7 @@ import { dayWord, todayKey } from '../lib/srs'
 import type { Grade } from '../types'
 import { useStore } from '../store'
 import { AiPanel } from './AiPanel'
+import { ExplainButton } from './Explainer'
 import { Phrase } from './Phrase'
 import { Ring } from './Ring'
 import { Contour, Pinyin, syllableTone } from './Pinyin'
@@ -634,6 +635,7 @@ function Answer({
       )}
       {/* Прописи нужны слову; у длинной фразы каждый иероглиф открывается из разбора выше. */}
       {[...word.hanzi].filter((char) => /\p{Script=Han}/u.test(char)).length <= 4 && <Strokes hanzi={word.hanzi} pinyin={word.pinyin} ru={word.ru} />}
+      <ExplainButton hanzi={word.hanzi} />
       <AiPanel key={`${word.hanzi}|${word.pinyin}`} word={{ ...word, id: word.hanzi, listId: '', kind: 'vocab' }} onSpeak={onSpeak} />
     </div>
   )

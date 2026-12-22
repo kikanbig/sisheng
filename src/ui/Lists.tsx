@@ -7,6 +7,7 @@ import { normalizePinyin } from '../lib/pinyin'
 import { useStore } from '../store'
 import type { Word } from '../types'
 import { AiPanel } from './AiPanel'
+import { ExplainButton } from './Explainer'
 import { Phrase } from './Phrase'
 import { Pinyin } from './Pinyin'
 import { DrawButton, Strokes } from './Strokes'
@@ -271,6 +272,7 @@ export function Lists() {
                       <span>{word.example.ru}</span>
                     </div>
                   )}
+                  <ExplainButton hanzi={word.hanzi} />
                   <AiPanel word={word} onSpeak={hear} />
                   <Strokes hanzi={word.hanzi} pinyin={word.pinyin} ru={word.ru} />
                 </div>

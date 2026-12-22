@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { LESSONS, isPunct, linePinyin, tokenPinyin, type CourseLesson, type CourseLine, type CourseWord } from '../data/course'
+import { explainerFor } from '../data/explainers'
 import { prefetch, speak, stopSpeech, unlockAudio } from '../lib/audio'
 import { VOICES } from '../lib/voices'
 import { useStore } from '../store'
 import type { Speed } from '../types'
 import { Pinyin } from './Pinyin'
+import { Explainer } from './Explainer'
 import { ToneCoach } from './ToneCoach'
 
 type Step =
@@ -72,6 +74,7 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
   const [right, setRight] = useState(0)
   const [asked, setAsked] = useState(0)
   const [done, setDone] = useState(false)
+  const [explain, setExplain] = useState(false)
   const step = steps[index]
   const voice = store.settings.voice
   const speed = store.settings.speed
@@ -212,8 +215,14 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
             <button type="button" className="text-btn" onClick={() => store.openPractice({ hanzi: step.word.hanzi, pinyin: step.word.pinyin, ru: step.word.ru })}>
               Написать по чертам
             </button>
+            {explainerFor(step.word.hanzi) && (
+              <button type="button" className="ghost" onClick={() => { stopSpeech(); setExplain(true) }}>
+                Разбор: чем заменить 我喜欢
+              </button>
+            )}
           </div>
         )}
+        {explain && <Explainer id="xihuan" onClose={() => setExplain(false)} />}
 
         {step.kind === 'pick' && <PickStep step={step} solved={solved} onAnswer={answer} onHear={() => void say(step.word.hanzi)} />}
 

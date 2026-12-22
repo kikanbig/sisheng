@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { COURSE_LIST_ID, LESSONS, STAGES } from '../data/course'
 import { unlockAudio } from '../lib/audio'
 import { dayWord, todayKey } from '../lib/srs'
 import { useStore } from '../store'
 import type { Mode } from '../types'
+import { Explainer } from './Explainer'
 import { Ring } from './Ring'
 
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
@@ -47,6 +48,7 @@ export function Path() {
     const next = studying.includes(id) ? studying.filter((item) => item !== id) : [...studying, id]
     store.updateSettings({ studyLists: next.length ? next : [COURSE_LIST_ID] })
   }
+  const [explain, setExplain] = useState(false)
   const hour = new Date().getHours()
   const hello = hour < 5 ? 'Поздний час' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер'
   const open = (id: string) => {
@@ -116,9 +118,16 @@ export function Path() {
         </button>
       </div>
 
+      <button type="button" className="ghost explain-launch" onClick={() => { unlockAudio(); setExplain(true) }}>
+        <b>Разбор: чем заменить 我喜欢</b>
+        <small>от «нравится» до «заходит» · полминуты</small>
+      </button>
+
       <p className="fine path-total">
         Пройдено {passed} из {LESSONS.length} уроков · {wordsKnown} слов в работе
       </p>
+
+      {explain && <Explainer id="xihuan" onClose={() => setExplain(false)} />}
 
       <div className="block" data-art="scrolls">
         <div className="block-head">
