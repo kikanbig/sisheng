@@ -83,8 +83,9 @@ export function unlockAudio() {
 async function runningContext() {
   const ctx = context()
   if (!ctx) return null
+  // На iPhone контекст бывает не только suspended, но и interrupted.
   if (ctx.state !== 'running' && resumeTask) await resumeTask
-  if (ctx.state === 'suspended') {
+  if (ctx.state !== 'running') {
     try {
       await ctx.resume()
     } catch {
@@ -318,7 +319,14 @@ async function speakPiece(
   const { phrase, key } = cacheKey(text, voiceId, speed, mode)
   const known = memory.get(key)
   if (known) {
-    if (await playNeural(known, mine)) return mine === ticket ? 'neural' : 'miss'
+    // play() вызывается до первого await: iPhone пускает звук только из самого касания.
+    const started = playUrl(known, mine)
+    if (await started) {
+      await waitEnded(mine)
+      return mine === ticket ? 'neural' : 'miss'
+    }
+    if (mine !== ticket) return 'miss'
+    if (await playBuffer(known, mine)) return 'neural'
     return (await deviceSpeak(text, speed, phrase, mine)) ? 'device' : 'miss'
   }
   let url: string | undefined

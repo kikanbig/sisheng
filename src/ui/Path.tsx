@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { COURSE_LIST_ID, LESSONS, STAGES } from '../data/course'
 import { EXPLAINERS } from '../data/explainers'
-import { unlockAudio } from '../lib/audio'
+import { prefetch, unlockAudio } from '../lib/audio'
 import { dayWord, todayKey } from '../lib/srs'
 import { useStore } from '../store'
 import type { Mode } from '../types'
@@ -50,6 +50,10 @@ export function Path() {
     store.updateSettings({ studyLists: next.length ? next : [COURSE_LIST_ID] })
   }
   const [explain, setExplain] = useState(false)
+  useEffect(() => {
+    const speed = store.settings.speed === 'brisk' ? 'clear' : store.settings.speed
+    for (const beat of EXPLAINERS[0].beats) prefetch(beat.example, store.settings.voice, speed)
+  }, [store.settings.speed, store.settings.voice])
   const hour = new Date().getHours()
   const hello = hour < 5 ? 'Поздний час' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер'
   const open = (id: string) => {
