@@ -23,6 +23,7 @@ import {
   type VoiceState,
 } from './lib/db'
 import { learnVoice, type Verdict } from './lib/tone'
+import { voiceById } from './lib/voices'
 import type { PitchTrack } from './lib/pitch'
 import { buildQueue, cardId, freshCard, reviewCard, todayKey, yesterdayKey, type QueueItem } from './lib/srs'
 import type { BackupFile, DayStats, Grade, Mode, Settings, Speed, SrsCard, Word, WordList } from './types'
@@ -197,7 +198,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setWords(data.words)
         setLists(sortLists(data.lists))
         setCards(data.srs)
-        setSettings({ ...data.settings, speed: coerceSpeed(data.settings.speed) })
+        setSettings({ ...data.settings, speed: coerceSpeed(data.settings.speed), voice: voiceById(data.settings.voice).id })
         setStats(data.stats)
         setNewSeen(data.newSeen)
         setFavorites(data.favorites)

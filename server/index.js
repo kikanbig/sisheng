@@ -31,7 +31,6 @@ const VOICES = new Set([
   'zh-CN-XiaoxiaoNeural',
   'zh-CN-XiaoyiNeural',
   'zh-CN-YunxiNeural',
-  'zh-CN-YunjianNeural',
   'zh-CN-YunyangNeural',
   'zh-CN-YunxiaNeural',
 ])
