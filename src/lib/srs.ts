@@ -23,13 +23,29 @@ export function freshCard(wordId: string, mode: Mode): SrsCard {
   }
 }
 
+const MAX_INTERVAL = 365
+/** Учебный день начинается в четыре утра: повтор приходит с утра, а не в тот же час, что вчера. */
+const DAY_START = 4 * 60 * 60 * 1000
+
+function dueIn(days: number, now: number) {
+  const at = new Date(now + days * DAY - DAY_START)
+  at.setHours(0, 0, 0, 0)
+  return Math.max(now + 60_000, at.getTime() + DAY_START)
+}
+
+/** Лёгкое слово отодвигается вдвое, трудное — на четверть. */
+const growth = (ease: number) => Math.max(1.25, ease - 0.4)
+
 export function reviewCard(card: SrsCard, grade: Grade, now = Date.now()): SrsCard {
   const ease = card.ease || 2.5
-  const next: SrsCard = { ...card }
+  const next: SrsCard = { ...card, last: now }
 
   if (grade === 'again') {
-    next.ease = Math.max(1.3, ease - 0.2)
-    next.lapses = (card.lapses || 0) + (card.state === 'review' ? 1 : 0)
+    const forgot = card.state === 'review'
+    next.ease = Math.max(1.3, ease - (forgot ? 0.2 : 0.1))
+    next.lapses = (card.lapses || 0) + (forgot ? 1 : 0)
+    // Забытое слово учится быстрее нового: после заучивания остаётся четверть прежнего интервала.
+    if (forgot) next.kept = Math.max(1, Math.round((card.interval || 1) / 4))
     next.reps = 0
     next.state = 'learning'
     next.step = 0
@@ -38,8 +54,19 @@ export function reviewCard(card: SrsCard, grade: Grade, now = Date.now()): SrsCa
     return next
   }
 
-  const learning = card.state === 'new' || card.state === 'learning'
-  if (learning) {
+  const toReview = (days: number) => {
+    next.interval = Math.min(MAX_INTERVAL, days)
+    next.state = 'review'
+    next.step = 0
+    next.reps = (card.reps || 0) + 1
+    next.due = dueIn(next.interval, now)
+    delete next.kept
+    return next
+  }
+
+  if (card.state === 'new' || card.state === 'learning') {
+    // «Уже знаю» при знакомстве: слово сразу уходит на несколько дней.
+    if (grade === 'easy') return toReview(Math.max(4, card.kept ?? 0))
     if ((card.step || 0) < 1) {
       next.state = 'learning'
       next.step = 1
@@ -47,20 +74,22 @@ export function reviewCard(card: SrsCard, grade: Grade, now = Date.now()): SrsCa
       next.due = now + 10 * 60_000
       return next
     }
-    next.state = 'review'
-    next.step = 0
-    next.reps = 1
-    next.interval = 1
-    next.due = now + DAY
-    return next
+    // Ответ раньше срока ничего нового о памяти не говорит.
+    if (now < card.due) return next
+    return toReview(card.kept ?? 1)
   }
 
   const interval = Math.max(1, card.interval || 1)
-  next.interval = Math.max(interval + 1, Math.round(interval * 1.4))
-  next.reps = (card.reps || 0) + 1
-  next.state = 'review'
-  next.due = now + next.interval * DAY
-  return next
+  if (now < card.due) {
+    // Прогон заранее: интервал растёт только от времени, которое слово правда продержалось.
+    const held = Math.max(0, now - (card.last ?? card.due - interval * DAY)) / DAY
+    const earned = Math.min(MAX_INTERVAL, Math.round(held * growth(ease)))
+    if (earned <= interval) return { ...card, last: card.last ?? card.due - interval * DAY }
+    return toReview(earned)
+  }
+  const late = Math.floor((now - card.due) / DAY)
+  next.ease = Math.min(2.8, ease + 0.05)
+  return toReview(Math.max(interval + 1, Math.round((interval + late / 2) * growth(ease))))
 }
 
 export function formatDelay(ms: number): string {
@@ -73,7 +102,8 @@ export function formatDelay(ms: number): string {
   return `${days} д`
 }
 
-export type QueueItem = { word: Word; teach: boolean }
+/** В общем повторении у каждой карточки свой навык; в занятии по одному навыку поле пустое. */
+export type QueueItem = { word: Word; teach: boolean; mode?: Mode }
 
 export function buildQueue(opts: {
   words: Word[]
@@ -130,6 +160,93 @@ export function buildQueue(opts: {
   }
 
   return { items, due: learning.length + due.length, fresh: fresh.length }
+}
+
+export const DAILY_MODES: Mode[] = ['read', 'listen', 'recall']
+/** Столько слов приходит за один подход: большой долг делится на части. */
+export const DAILY_CAP = 30
+
+/**
+ * Одно повторение на день вместо трёх очередей. Слово приходит один раз в день
+ * и в том навыке, который сейчас слабее: соседние навыки подсказали бы друг другу ответ.
+ */
+export function buildDaily(opts: {
+  words: Word[]
+  cards: Map<string, SrsCard>
+  listIds: string[]
+  /** сколько новых карточек ещё можно начать сегодня в каждом навыке */
+  budget: (mode: Mode) => number
+  now?: number
+  cap?: number
+}): { items: QueueItem[]; due: number; fresh: number; grow: number } {
+  const now = opts.now ?? Date.now()
+  const cap = opts.cap ?? DAILY_CAP
+  const today = todayKey(new Date(now))
+  const isToday = (card: SrsCard) => card.last !== undefined && todayKey(new Date(card.last)) === today
+  const lists = new Set(opts.listIds)
+
+  const learning: { word: Word; card: SrsCard }[] = []
+  const due: { word: Word; card: SrsCard; urgency: number }[] = []
+  const fresh: { word: Word; met: boolean }[] = []
+  const grow: { word: Word; mode: Mode }[] = []
+
+  for (const word of opts.words) {
+    if (word.kind === 'tone' || !lists.has(word.listId)) continue
+    const rows = DAILY_MODES.map((mode) => opts.cards.get(cardId(word.id, mode))).filter(
+      (card): card is SrsCard => Boolean(card) && card!.state !== 'new',
+    )
+    if (!rows.length) {
+      fresh.push({ word, met: (opts.cards.get(cardId(word.id, 'write'))?.state ?? 'new') !== 'new' })
+      continue
+    }
+    const touched = rows.some(isToday)
+    const ready = rows.filter((card) => card.due <= now)
+    const step = ready
+      .filter((card) => card.state === 'learning' && (!touched || isToday(card)))
+      .sort((a, b) => a.step - b.step || a.due - b.due)[0]
+    if (step) {
+      learning.push({ word, card: step })
+      continue
+    }
+    if (touched) continue
+    const urgent = ready
+      .map((card) => ({ word, card, urgency: (now - card.due) / DAY / Math.max(1, card.interval) }))
+      .sort((a, b) => b.urgency - a.urgency)[0]
+    if (urgent) {
+      due.push(urgent)
+      continue
+    }
+    const missing = (['listen', 'recall', 'read'] as Mode[]).find((mode) => !rows.some((card) => card.mode === mode))
+    if (missing && rows.some((card) => card.state === 'review')) grow.push({ word, mode: missing })
+  }
+
+  learning.sort((a, b) => a.card.step - b.card.step || a.card.due - b.card.due)
+  due.sort((a, b) => b.urgency - a.urgency)
+  const old = [...learning, ...due]
+  const taken = old.slice(0, cap)
+
+  // Знакомое слово открывает следующий навык, когда на это остаётся место и дневной запас.
+  const left = Object.fromEntries(DAILY_MODES.map((mode) => [mode, Math.max(0, opts.budget(mode))])) as Record<Mode, number>
+  const news = fresh.slice(0, left.read)
+  left.read -= news.length
+  const opened = grow
+    .filter((row) => {
+      left[row.mode] -= 1
+      return left[row.mode] >= 0
+    })
+    .slice(0, Math.max(0, cap - taken.length))
+
+  return {
+    items: [
+      ...news.filter((row) => !row.met).map((row) => ({ word: row.word, teach: true, mode: 'read' as Mode })),
+      ...taken.map((row) => ({ word: row.word, teach: false, mode: row.card.mode })),
+      ...opened.map((row) => ({ word: row.word, teach: false, mode: row.mode })),
+      ...news.map((row) => ({ word: row.word, teach: false, mode: 'read' as Mode })),
+    ],
+    due: old.length,
+    fresh: news.length,
+    grow: opened.length,
+  }
 }
 
 export function wordsLabel(n: number): string {

@@ -2,6 +2,7 @@ import { openDB, type IDBPDatabase } from 'idb'
 import { builtinLists, builtinWords } from '../data/catalog'
 import { COURSE_LIST_ID, COURSE_VERSION } from '../data/course'
 import type { VoiceProfile } from './tone'
+import type { LessonDraft } from './lesson-plan'
 import type { BackupFile, DayStats, Settings, SrsCard, Word, WordList } from '../types'
 import { DEFAULT_VOICE } from './voices'
 
@@ -114,7 +115,7 @@ export function getDb() {
 
 export async function loadAll() {
   const db = await getDb()
-  const [words, lists, srs, settings, stats, newSeen, favorites, course, voice] = await Promise.all([
+  const [words, lists, srs, settings, stats, newSeen, favorites, course, voice, explained, drafts, backupAt] = await Promise.all([
     db.getAll('words'),
     db.getAll('lists'),
     db.getAll('srs'),
@@ -124,6 +125,9 @@ export async function loadAll() {
     db.get('kv', 'favorites') as Promise<string[] | undefined>,
     db.get('kv', 'course') as Promise<CourseProgress | undefined>,
     db.get('kv', 'voice') as Promise<VoiceState | undefined>,
+    db.get('kv', 'explained') as Promise<ExplainedProgress | undefined>,
+    db.get('kv', 'drafts') as Promise<LessonDrafts | undefined>,
+    db.get('kv', 'backupAt') as Promise<number | undefined>,
   ])
   return {
     words,
@@ -135,8 +139,17 @@ export async function loadAll() {
     favorites: favorites ?? [],
     course: course ?? {},
     voice: voice ?? emptyVoice(),
+    explained: explained ?? {},
+    drafts: drafts ?? {},
+    backupAt: backupAt ?? 0,
   }
 }
+
+/** Разборы, пройденные до конца с проверкой. */
+export type ExplainedProgress = Record<string, { at: number; score: number }>
+
+/** Начатые и не законченные уроки. */
+export type LessonDrafts = Record<string, LessonDraft>
 
 /** Пройденные уроки курса: когда и с какой точностью. */
 export type CourseProgress = Record<string, { at: number; score: number }>
@@ -146,6 +159,8 @@ export type VoiceState = {
   profile: VoiceProfile | null
   tones: Record<string, [number, number]>
   pairs: Record<string, [number, number]>
+  /** сколько раз голос проверялся сегодня */
+  day?: { key: string; n: number }
 }
 
 export const emptyVoice = (): VoiceState => ({ profile: null, tones: {}, pairs: {} })
@@ -158,6 +173,21 @@ export async function saveCourse(progress: CourseProgress) {
 export async function saveVoice(voice: VoiceState) {
   const db = await getDb()
   await db.put('kv', voice, 'voice')
+}
+
+export async function saveExplained(explained: ExplainedProgress) {
+  const db = await getDb()
+  await db.put('kv', explained, 'explained')
+}
+
+export async function saveDrafts(drafts: LessonDrafts) {
+  const db = await getDb()
+  await db.put('kv', drafts, 'drafts')
+}
+
+export async function saveBackupAt(at: number) {
+  const db = await getDb()
+  await db.put('kv', at, 'backupAt')
 }
 
 export async function saveFavorites(ids: string[]) {
@@ -229,6 +259,8 @@ export async function resetProgress() {
   await db.put('kv', { streak: 0, lastStudy: '', days: {} }, 'stats')
   await db.put('kv', {}, 'newSeen')
   await db.put('kv', {}, 'course')
+  await db.put('kv', {}, 'explained')
+  await db.put('kv', {}, 'drafts')
 }
 
 export async function cacheAudio(key: string, blob: Blob) {
@@ -258,7 +290,21 @@ export async function exportBackup(): Promise<BackupFile> {
     // Встроенные колоды приложение восстановит само: в копию идут свои списки и свои слова.
     words: data.words.filter((word) => ownIds.has(word.listId) || isOwnWord(word)),
     srs: data.srs,
+    settings: data.settings,
+    stats: data.stats,
+    newSeen: data.newSeen,
+    favorites: data.favorites,
+    course: data.course,
+    voice: data.voice,
+    explained: data.explained,
   }
+}
+
+/** Копия дополняет то, что уже есть: из двух записей об одном и том же остаётся более свежая. */
+function newer<T extends { at: number }>(mine: Record<string, T> = {}, theirs: Record<string, T> = {}) {
+  const out = { ...mine }
+  for (const [id, row] of Object.entries(theirs)) if (row && (!out[id] || row.at > out[id].at)) out[id] = row
+  return out
 }
 
 export async function importBackup(file: BackupFile) {
@@ -266,7 +312,7 @@ export async function importBackup(file: BackupFile) {
     throw new Error('Непонятный файл')
   }
   const db = await getDb()
-  const tx = db.transaction(['words', 'lists', 'srs'], 'readwrite')
+  const tx = db.transaction(['words', 'lists', 'srs', 'kv'], 'readwrite')
   for (const list of file.lists) {
     if (!list?.id || list.builtin) continue
     if (!(await tx.objectStore('lists').get(list.id))) await tx.objectStore('lists').put(list)
@@ -277,7 +323,26 @@ export async function importBackup(file: BackupFile) {
   }
   for (const card of file.srs ?? []) {
     if (!card?.id || !card.wordId) continue
+    const mine = await tx.objectStore('srs').get(card.id)
+    if (mine && (mine.last ?? 0) > (card.last ?? 0)) continue
     await tx.objectStore('srs').put(card)
   }
+  const kv = tx.objectStore('kv')
+  if (file.course) await kv.put(newer((await kv.get('course')) as CourseProgress | undefined, file.course), 'course')
+  if (file.explained) await kv.put(newer((await kv.get('explained')) as ExplainedProgress | undefined, file.explained), 'explained')
+  if (Array.isArray(file.favorites)) {
+    const mine = ((await kv.get('favorites')) as string[] | undefined) ?? []
+    await kv.put([...new Set([...mine, ...file.favorites])], 'favorites')
+  }
+  if (file.stats?.days) {
+    const mine = (await kv.get('stats')) as typeof file.stats | undefined
+    const fresher = mine && mine.lastStudy > file.stats.lastStudy ? mine : file.stats
+    const days = { ...file.stats.days }
+    for (const [day, n] of Object.entries(mine?.days ?? {})) days[day] = Math.max(n, days[day] ?? 0)
+    await kv.put({ ...fresher, days }, 'stats')
+  }
+  if (file.newSeen) await kv.put({ ...file.newSeen, ...((await kv.get('newSeen')) as Record<string, number> | undefined) }, 'newSeen')
+  if (file.voice && !((await kv.get('voice')) as VoiceState | undefined)?.profile) await kv.put(file.voice, 'voice')
+  if (file.settings) await kv.put({ ...defaultSettings(), ...file.settings }, 'settings')
   await tx.done
 }

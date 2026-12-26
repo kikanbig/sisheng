@@ -40,6 +40,10 @@ export type SrsCard = {
   due: number
   state: CardState
   step: number
+  /** когда карточку оценивали в занятии последний раз; у карточек из урока пусто до первого повтора */
+  last?: number
+  /** интервал, с которого забытое слово продолжит после повторного заучивания */
+  kept?: number
 }
 
 export type Settings = {
@@ -61,4 +65,12 @@ export type BackupFile = {
   lists: WordList[]
   words: Word[]
   srs: SrsCard[]
+  /** Всё остальное, что нужно для переезда на другой телефон. В старых копиях этих полей нет. */
+  settings?: Settings
+  stats?: { streak: number; lastStudy: string; days: DayStats }
+  newSeen?: Record<string, number>
+  favorites?: string[]
+  course?: Record<string, { at: number; score: number }>
+  voice?: unknown
+  explained?: Record<string, { at: number; score: number }>
 }

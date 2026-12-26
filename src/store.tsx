@@ -10,8 +10,11 @@ import {
   importBackup,
   loadAll,
   resetProgress,
+  saveBackupAt,
   saveCard,
   saveCourse,
+  saveDrafts,
+  saveExplained,
   saveList,
   saveFavorites,
   saveNewSeen,
@@ -20,12 +23,16 @@ import {
   saveVoice,
   saveWord,
   type CourseProgress,
+  type ExplainedProgress,
+  type LessonDrafts,
   type VoiceState,
 } from './lib/db'
+import type { ExplainBeat } from './data/explainers'
+import type { LessonDraft, LessonMiss } from './lib/lesson-plan'
 import { learnVoice, type Verdict } from './lib/tone'
 import { voiceById } from './lib/voices'
 import type { PitchTrack } from './lib/pitch'
-import { buildQueue, cardId, freshCard, reviewCard, todayKey, yesterdayKey, type QueueItem } from './lib/srs'
+import { DAILY_MODES, buildDaily, buildQueue, cardId, freshCard, reviewCard, todayKey, yesterdayKey, type QueueItem } from './lib/srs'
 import type { BackupFile, DayStats, Grade, Mode, Settings, Speed, SrsCard, Word, WordList } from './types'
 
 type Stats = { streak: number; lastStudy: string; days: DayStats }
@@ -70,7 +77,14 @@ type Store = {
   lesson: string | null
   openLesson: (id: string) => void
   closeLesson: () => void
-  completeLesson: (id: string, score: number) => void
+  completeLesson: (id: string, score: number, missed: LessonMiss[]) => void
+  /** место, на котором урок закрыли */
+  drafts: LessonDrafts
+  keepDraft: (id: string, draft: LessonDraft | null) => void
+  explained: ExplainedProgress
+  passExplainer: (id: string, score: number) => void
+  /** фраза разбора становится карточкой или убирается из карточек */
+  toggleExplainCard: (explainerId: string, index: number, beat: ExplainBeat) => void
   /** ответ в уроке или тренировке голоса идёт в цель дня и серию */
   bump: () => void
   voice: VoiceState
@@ -83,9 +97,12 @@ type Store = {
   setTab: (tab: Store['tab']) => void
   updateSettings: (patch: Partial<Settings>) => void
   countsFor: (mode: Mode) => { due: number; fresh: number }
+  /** одно повторение на день: все навыки вместе */
+  daily: { due: number; fresh: number; grow: number; size: number }
+  startDaily: () => boolean
   startSession: (mode: Mode, ahead?: number) => boolean
   startDrill: (listId: string) => boolean
-  startWords: (words: Word[], title: string) => boolean
+  startWords: (words: Word[], title: string, modeOf?: (word: Word) => Mode) => boolean
   endSession: () => void
   checkpoint: (word: Word | null, mode: Mode) => void
   undo: () => void
@@ -98,7 +115,9 @@ type Store = {
   addWord: (word: Word) => void
   removeWord: (id: string) => void
   toggleFavorite: (id: string) => void
-  downloadBackup: () => Promise<void>
+  /** когда копию сохраняли последний раз; 0 — ни разу */
+  backupAt: number
+  downloadBackup: () => Promise<boolean>
   restoreBackup: (file: BackupFile) => Promise<void>
   wipeProgress: () => Promise<void>
 }
@@ -109,6 +128,17 @@ export function useStore() {
   const value = useContext(Ctx)
   if (!value) throw new Error('store')
   return value
+}
+
+/** Список, в который попадают фразы из разборов. */
+export const EXPLAIN_LIST_ID = 'l:explainers'
+export const explainWordId = (explainerId: string, index: number) => `x:${explainerId}:${index}`
+
+/** Слово, с которым только что познакомились: первый повтор через десять минут. */
+function learned(wordId: string, mode: Mode, grade: Grade = 'good'): SrsCard {
+  // Отметка о занятии не ставится: в общем повторении это слово сегодня ещё не спрашивали.
+  const { last: _last, ...card } = reviewCard(freshCard(wordId, mode), grade)
+  return card
 }
 
 function budgetLeft(newSeen: Record<string, number>, mode: Mode, perDay: number) {
@@ -189,22 +219,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [course, setCourse] = useState<CourseProgress>({})
   const [lesson, setLesson] = useState<string | null>(null)
   const [voice, setVoice] = useState<VoiceState>(emptyVoice())
+  const [drafts, setDrafts] = useState<LessonDrafts>({})
+  const [explained, setExplained] = useState<ExplainedProgress>({})
+  const [backupAt, setBackupAt] = useState(0)
+  const [clock, setClock] = useState(() => Date.now())
   const [session, setSession] = useState<Session | null>(null)
   const [practice, setPractice] = useState<PracticeWord | null>(null)
 
+  const adopt = (data: Awaited<ReturnType<typeof loadAll>>) => {
+    setWords(data.words)
+    setLists(sortLists(data.lists))
+    setCards(data.srs)
+    setSettings({ ...data.settings, speed: coerceSpeed(data.settings.speed), voice: voiceById(data.settings.voice).id })
+    setStats(data.stats)
+    setNewSeen(data.newSeen)
+    setFavorites(data.favorites)
+    setCourse(data.course)
+    setVoice(data.voice)
+    setDrafts(data.drafts)
+    setExplained(data.explained)
+    setBackupAt(data.backupAt)
+    applyTheme(data.settings.theme)
+  }
+
+  // Повторы подходят и пока приложение открыто или спит в фоне: счётчик сам обновляется.
   useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') setClock(Date.now())
+    }
+    const timer = window.setInterval(tick, 30_000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+
+  useEffect(() => {
+    // Просим браузер не вычищать память приложения, когда на телефоне мало места.
+    void navigator.storage?.persist?.().catch(() => false)
     loadAll()
       .then((data) => {
-        setWords(data.words)
-        setLists(sortLists(data.lists))
-        setCards(data.srs)
-        setSettings({ ...data.settings, speed: coerceSpeed(data.settings.speed), voice: voiceById(data.settings.voice).id })
-        setStats(data.stats)
-        setNewSeen(data.newSeen)
-        setFavorites(data.favorites)
-        setCourse(data.course)
-        setVoice(data.voice)
-        applyTheme(data.settings.theme)
+        adopt(data)
         setReady(true)
       })
       .catch(() => setError('Не удалось открыть память браузера. Открой приложение не в приватном окне.'))
@@ -235,6 +291,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return { due: queue.due, fresh: Math.min(queue.fresh, budgetLeft(newSeen, mode, settings.newPerDay)) }
   }
 
+  const dailyQueue = useMemo(
+    () =>
+      buildDaily({
+        words: settings ? pool : [],
+        cards: cardMap,
+        listIds: settings?.studyLists ?? [],
+        budget: (mode) => (settings ? budgetLeft(newSeen, mode, settings.newPerDay) : 0),
+        now: Math.max(clock, Date.now()),
+      }),
+    [pool, cardMap, settings, newSeen, clock],
+  )
+
+  const startDaily = () => {
+    if (!dailyQueue.items.length) return false
+    setSession({
+      items: dailyQueue.items,
+      index: 0,
+      mode: 'read',
+      title: 'Повторение',
+      again: 0,
+      good: 0,
+      startedAt: Date.now(),
+      missed: [],
+      history: [],
+    })
+    return true
+  }
+
   const updateSettings = (patch: Partial<Settings>) => {
     if (!settings) return
     const next = { ...settings, ...patch, speed: coerceSpeed((patch.speed ?? settings.speed) as string) }
@@ -258,8 +342,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return true
   }
 
-  const startWords = (pick: Word[], title: string) => {
-    const items = pick.filter((word) => word.kind !== 'tone').map((word) => ({ word, teach: false }))
+  const startWords: Store['startWords'] = (pick, title, modeOf) => {
+    const items: QueueItem[] = pick.filter((word) => word.kind !== 'tone').map((word) => ({ word, teach: false, mode: modeOf?.(word) }))
     for (let i = items.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       const swap = items[i]
@@ -344,7 +428,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     )
   }
 
-  const completeLesson: Store['completeLesson'] = (id, score) => {
+  const completeLesson: Store['completeLesson'] = (id, score, missed) => {
     const item = LESSONS.find((row) => row.id === id)
     if (!item) return
     setCourse((current) => {
@@ -352,22 +436,104 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void saveCourse(next)
       return next
     })
+    keepDraft(id, null)
     // Слова урока сразу встают в память: первый повтор придёт через десять минут.
-    const fresh: SrsCard[] = []
+    // Ошибка в уроке остаётся ошибкой: этот навык слова вернётся первым.
+    const slips = new Set(missed.map((row) => `${row.hanzi}:${row.mode}`))
+    const changed: SrsCard[] = []
     for (const word of item.words) {
-      for (const mode of ['read', 'listen', 'recall'] as Mode[]) {
-        if (!cardMap.has(cardId(word.id, mode))) fresh.push(reviewCard(freshCard(word.id, mode), 'good'))
+      for (const mode of DAILY_MODES) {
+        const mine = cardMap.get(cardId(word.id, mode))
+        const slip = slips.has(`${word.hanzi}:${mode}`)
+        if (!mine) changed.push(learned(word.id, mode, slip ? 'again' : 'good'))
+        else if (slip) changed.push(reviewCard(mine, 'again'))
       }
     }
-    if (fresh.length) {
-      setCards((current) => [...current, ...fresh])
-      fresh.forEach((card) => void saveCard(card))
+    putCards(changed)
+  }
+
+  const putCards = (changed: SrsCard[]) => {
+    if (!changed.length) return
+    const ids = new Set(changed.map((card) => card.id))
+    setCards((current) => [...current.filter((card) => !ids.has(card.id)), ...changed])
+    changed.forEach((card) => void saveCard(card))
+  }
+
+  const keepDraft: Store['keepDraft'] = (id, draft) => {
+    setDrafts((current) => {
+      if (!draft && !current[id]) return current
+      const next = { ...current }
+      if (draft) next[id] = draft
+      else delete next[id]
+      void saveDrafts(next)
+      return next
+    })
+  }
+
+  const passExplainer: Store['passExplainer'] = (id, score) => {
+    setExplained((current) => {
+      const next = { ...current, [id]: { at: Date.now(), score: Math.max(score, current[id]?.score ?? 0) } }
+      void saveExplained(next)
+      return next
+    })
+  }
+
+  const toggleExplainCard: Store['toggleExplainCard'] = (explainerId, index, beat) => {
+    const id = explainWordId(explainerId, index)
+    if (words.some((word) => word.id === id)) {
+      dropWord(id)
+      return
     }
+    if (!lists.some((list) => list.id === EXPLAIN_LIST_ID)) {
+      const list: WordList = {
+        id: EXPLAIN_LIST_ID,
+        name: 'Из разборов',
+        description: 'Фразы, отложенные из разборов',
+        builtin: false,
+        createdAt: Date.now(),
+      }
+      setLists((current) => sortLists([...current, list]))
+      void saveList(list)
+    }
+    if (settings && !settings.studyLists.includes(EXPLAIN_LIST_ID)) {
+      updateSettings({ studyLists: [...settings.studyLists, EXPLAIN_LIST_ID] })
+    }
+    const word: Word = {
+      id,
+      listId: EXPLAIN_LIST_ID,
+      hanzi: beat.hanzi,
+      pinyin: beat.pinyin,
+      ru: beat.ru,
+      note: beat.note,
+      example: { hanzi: beat.example, pinyin: beat.examplePinyin, ru: beat.exampleRu },
+      kind: 'vocab',
+    }
+    setWords((current) => [...current.filter((item) => item.id !== id), word])
+    void saveWord(word)
+    putCards(DAILY_MODES.map((mode) => learned(id, mode)))
+  }
+
+  const dropWord = (id: string) => {
+    setWords((current) => current.filter((word) => word.id !== id))
+    setCards((current) => current.filter((card) => card.wordId !== id))
+    setFavorites((current) => {
+      if (!current.includes(id)) return current
+      const next = current.filter((item) => item !== id)
+      void saveFavorites(next)
+      return next
+    })
+    void deleteWord(id)
   }
 
   const hearVoice: Store['hearVoice'] = (track, verdict, pairKey) => {
     setVoice((current) => {
-      const next: VoiceState = { profile: learnVoice(current.profile, track), tones: { ...current.tones }, pairs: { ...current.pairs } }
+      const key = todayKey()
+      const next: VoiceState = {
+        profile: learnVoice(current.profile, track),
+        tones: { ...current.tones },
+        pairs: { ...current.pairs },
+        day: { key, n: (current.day?.key === key ? current.day.n : 0) + 1 },
+      }
       if (verdict && !verdict.problem) {
         verdict.syllables.forEach((row) => {
           if (row.mark === 'skip') return
@@ -410,6 +576,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     openLesson: setLesson,
     closeLesson: () => setLesson(null),
     completeLesson,
+    drafts,
+    keepDraft,
+    explained,
+    passExplainer,
+    toggleExplainCard,
     bump: () => rememberStudy(false, 'read'),
     voice,
     hearVoice,
@@ -425,6 +596,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setTab,
     updateSettings,
     countsFor,
+    daily: { due: dailyQueue.due, fresh: dailyQueue.fresh, grow: dailyQueue.grow, size: dailyQueue.items.filter((item) => !item.teach).length },
+    startDaily,
     startSession,
     startDrill,
     startWords,
@@ -477,17 +650,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setWords((current) => [...current.filter((item) => item.id !== word.id), word])
       void saveWord(word)
     },
-    removeWord: (id) => {
-      setWords((current) => current.filter((word) => word.id !== id))
-      setCards((current) => current.filter((card) => card.wordId !== id))
-      setFavorites((current) => {
-        if (!current.includes(id)) return current
-        const next = current.filter((item) => item !== id)
-        void saveFavorites(next)
-        return next
-      })
-      void deleteWord(id)
-    },
+    removeWord: dropWord,
     toggleFavorite: (id) => {
       setFavorites((current) => {
         const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
@@ -495,22 +658,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return next
       })
     },
+    backupAt,
     downloadBackup: async () => {
       const data = await exportBackup()
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
+      const file = new File([JSON.stringify(data)], `sisheng-${todayKey()}.json`, { type: 'application/json' })
+      const saved = () => {
+        const at = Date.now()
+        setBackupAt(at)
+        void saveBackupAt(at)
+        return true
+      }
+      // В приложении с экрана iPhone ссылка на скачивание не работает, там файл уходит через «Поделиться».
+      if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] })
+          return saved()
+        } catch (reason) {
+          if ((reason as DOMException).name === 'AbortError') return false
+        }
+      }
+      const url = URL.createObjectURL(file)
       const link = document.createElement('a')
       link.href = url
-      link.download = 'sisheng-backup.json'
+      link.download = file.name
       link.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      return saved()
     },
     restoreBackup: async (file) => {
       await importBackup(file)
-      const data = await loadAll()
-      setWords(data.words)
-      setLists(data.lists)
-      setCards(data.srs)
+      adopt(await loadAll())
     },
     wipeProgress: async () => {
       await resetProgress()
@@ -518,6 +695,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setStats({ streak: 0, lastStudy: '', days: {} })
       setNewSeen({})
       setCourse({})
+      setExplained({})
+      setDrafts({})
     },
   }
 

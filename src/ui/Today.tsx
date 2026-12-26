@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react'
-import { dayWord, phrasesLabel, todayKey, wordsLabel } from '../lib/srs'
+import { phrasesLabel, todayKey, wordsLabel } from '../lib/srs'
 import { useStore } from '../store'
 import { VOICES } from '../lib/voices'
 import type { Mode } from '../types'
 import { Ring } from './Ring'
 import { SpeedPicker } from './Speed'
-
-const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 
 const MODES: { id: Mode; title: string; hint: string }[] = [
   { id: 'read', title: 'Чтение', hint: 'иероглиф → смысл' },
@@ -23,22 +21,8 @@ export function Today() {
   const [empty, setEmpty] = useState(false)
   const counts = store.countsFor(mode)
   const ready = counts.due + counts.fresh
-  const hour = new Date().getHours()
-  const hello = hour < 5 ? 'Поздний час' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер'
   const goal = store.settings.dailyGoal
   const answered = store.stats.days[todayKey()] || 0
-  const week = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date()
-    date.setDate(date.getDate() - (6 - index))
-    const key = todayKey(date)
-    const n = store.stats.days[key] || 0
-    return {
-      key,
-      label: WEEKDAYS[date.getDay()],
-      state: n >= goal ? 'full' : n > 0 ? 'some' : index === 6 ? 'today' : 'none',
-    }
-  })
-
   useEffect(() => {
     const onPrompt = (event: Event) => {
       event.preventDefault()
@@ -57,7 +41,7 @@ export function Today() {
     <section className="screen">
       <div className="hero">
         <div className="hero-text">
-          <p className="eyebrow">Карточки · {hello.toLowerCase()}</p>
+          <p className="eyebrow">Карточки · один навык</p>
           <h1>
             {ready === 0
               ? 'На сегодня очередь пуста'
@@ -74,17 +58,6 @@ export function Today() {
           label={String(answered)}
           caption={answered >= goal ? 'цель взята' : `из ${goal}`}
         />
-      </div>
-      <div className="week" aria-label="Последние семь дней">
-        {week.map((day) => (
-          <span key={day.key} className="day" data-state={day.state}>
-            <i />
-            <small>{day.label}</small>
-          </span>
-        ))}
-        <b className="streak">
-          {store.stats.streak > 0 ? `${store.stats.streak} ${dayWord(store.stats.streak)} подряд` : 'серия начнётся сегодня'}
-        </b>
       </div>
       <div className="mode-grid">
         {MODES.map((item) => {

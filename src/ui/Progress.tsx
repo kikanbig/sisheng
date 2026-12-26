@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { speak } from '../lib/audio'
-import { dayWord, todayKey } from '../lib/srs'
+import { DAILY_MODES, dayWord, todayKey } from '../lib/srs'
 import { useStore } from '../store'
 import type { BackupFile, Mode, Word } from '../types'
 import { Pinyin } from './Pinyin'
@@ -50,6 +50,13 @@ export function Progress() {
       .filter((word): word is Word => Boolean(word) && word!.kind !== 'tone')
       .slice(0, 24)
   }, [store.cards, store.words])
+
+  // Трудное слово прогоняется в том навыке, где оно срывалось чаще.
+  const weakest = (word: Word): Mode => {
+    const rows = store.cards.filter((card) => card.wordId === word.id && DAILY_MODES.includes(card.mode))
+    return rows.sort((a, b) => (b.lapses || 0) - (a.lapses || 0) || (a.ease || 2.5) - (b.ease || 2.5))[0]?.mode ?? 'read'
+  }
+  const copyDays = store.backupAt ? Math.floor((Date.now() - store.backupAt) / 86400000) : -1
 
   const days = Array.from({ length: 14 }, (_, index) => {
     const date = new Date()
@@ -120,38 +127,57 @@ export function Progress() {
                 </li>
               ))}
             </ul>
-            <button type="button" className="primary" onClick={() => store.startWords(hard, 'Трудные')}>
+            <button type="button" className="primary" onClick={() => store.startWords(hard, 'Трудные', weakest)}>
               Прогнать трудные · {hard.length}
             </button>
           </>
         )}
       </div>
 
-      <div className="row-toggles">
-        <button type="button" className="ghost" onClick={() => void store.downloadBackup()}>
-          Скачать свои списки
-        </button>
-        <label className="ghost file">
-          Восстановить
-          <input
-            type="file"
-            accept="application/json"
-            onChange={async (event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (!file) return
+      <div className="block">
+        <div className="block-head">
+          <h2>Копия на случай потери</h2>
+          <p>
+            Весь прогресс живёт только в этом телефоне. В файл попадают уроки, интервалы, серия, избранное, свои слова и настройки.{' '}
+            {copyDays < 0 ? 'Копии пока нет.' : copyDays === 0 ? 'Последняя копия сделана сегодня.' : `Последней копии ${copyDays} ${dayWord(copyDays)}.`}
+          </p>
+        </div>
+        <div className="copy-row">
+          <button
+            type="button"
+            className="ghost"
+            onClick={async () => {
               try {
-                const data = JSON.parse(await file.text()) as BackupFile
-                await store.restoreBackup(data)
-                setMessage('Списки восстановлены.')
+                setMessage((await store.downloadBackup()) ? 'Копия сохранена.' : '')
               } catch {
-                setMessage('Файл не подошёл.')
+                setMessage('Копию сохранить не удалось.')
               }
             }}
-          />
-        </label>
+          >
+            Сохранить копию
+          </button>
+          <label className="ghost file">
+            Восстановить
+            <input
+              type="file"
+              accept="application/json"
+              onChange={async (event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                try {
+                  const data = JSON.parse(await file.text()) as BackupFile
+                  await store.restoreBackup(data)
+                  setMessage('Прогресс восстановлен.')
+                } catch {
+                  setMessage('Файл не подошёл.')
+                }
+              }}
+            />
+          </label>
+        </div>
+        {message && <p className="fine">{message}</p>}
       </div>
-      {message && <p className="fine">{message}</p>}
 
       {!confirm ? (
         <button type="button" className="text-btn danger" onClick={() => setConfirm(true)}>
@@ -167,14 +193,14 @@ export function Progress() {
               setConfirm(false)
             }}
           >
-            Да, обнулить интервалы
+            Да, обнулить прогресс
           </button>
           <button type="button" className="ghost" onClick={() => setConfirm(false)}>
             Оставить
           </button>
         </div>
       )}
-      <p className="fine">Слова и свои списки при сбросе остаются. Стираются только интервалы.</p>
+      <p className="fine">Слова и свои списки при сбросе остаются. Стираются интервалы, серия, пройденные уроки и разборы.</p>
     </section>
   )
 }

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { builtinWords } from '../src/data/catalog.ts'
 import { applyTone, normalizePinyin, toneOf } from '../src/lib/pinyin.ts'
-import { buildQueue, freshCard, reviewCard } from '../src/lib/srs.ts'
+import { DAILY_CAP, DAY, buildDaily, buildQueue, cardId, freshCard, reviewCard } from '../src/lib/srs.ts'
+import { EXPLAINER_TOPICS } from '../src/data/explainer-topics.ts'
+import type { Grade, Mode, SrsCard, Word } from '../src/types.ts'
 import { pinyin as autoPinyin } from 'pinyin-pro'
 import { LESSONS, isPunct, linePinyin } from '../src/data/course.ts'
 import { curated } from '../src/data/hsk23.ts'
@@ -113,6 +115,78 @@ if (card.state !== 'learning') throw new Error('lapse')
   if (!fresh.items.some((item) => item.teach)) throw new Error('новое слово без знакомства')
 }
 
+{
+  // Интервалы: лёгкое слово уходит быстрее трудного, забытое не начинает с нуля, прогон заранее ничего не сдвигает.
+  const start = new Date(2026, 0, 5, 20).getTime()
+  const run = (grades: Grade[]) => {
+    let row = freshCard('проба', 'read')
+    let now = start
+    const gaps: number[] = []
+    for (const grade of grades) {
+      row = reviewCard(row, grade, now)
+      if (row.state === 'review') gaps.push(row.interval)
+      now = Math.max(now, row.due)
+    }
+    return { row, gaps, now }
+  }
+  const easy = run(Array<Grade>(8).fill('good'))
+  if (easy.gaps.some((gap, index) => index > 0 && gap <= easy.gaps[index - 1])) throw new Error(`интервалы не растут: ${easy.gaps}`)
+  const slipped = run(['good', 'good', 'good', 'good', 'good', 'again', 'good', 'good', 'good', 'again', 'good', 'good', 'good', 'good', 'good'])
+  if (slipped.row.interval >= easy.row.interval) throw new Error('трудное слово растёт не медленнее лёгкого')
+
+  const old: SrsCard = { ...freshCard('старое', 'read'), state: 'review', interval: 40, reps: 9, due: start }
+  let back = reviewCard(old, 'again', start)
+  back = reviewCard(back, 'again', back.due)
+  back = reviewCard(back, 'good', back.due)
+  back = reviewCard(back, 'good', back.due)
+  if (back.interval !== 10 || back.kept !== undefined) throw new Error(`забытое слово вернулось с интервалом ${back.interval}`)
+
+  let early: SrsCard = { ...old, due: start + 30 * DAY }
+  for (let i = 0; i < 5; i += 1) early = reviewCard(early, 'good', start + i * 60_000)
+  if (early.interval !== 40 || early.due !== start + 30 * DAY) throw new Error('прогон заранее сдвинул интервал')
+  const half = reviewCard({ ...old, due: start + DAY }, 'good', start)
+  if (half.interval <= 40 || half.due <= start + DAY) throw new Error('почти созревший повтор не засчитан')
+
+  const evening = reviewCard({ ...freshCard('утро', 'read'), state: 'learning', step: 1, due: start }, 'good', start)
+  if (evening.due !== new Date(2026, 0, 6, 4).getTime()) throw new Error('завтрашний повтор должен быть готов с утра')
+  if (reviewCard(freshCard('знаю', 'read'), 'easy', start).interval < 4) throw new Error('«Уже знаю» не отодвигает слово')
+}
+
+{
+  // Общее повторение: слово один раз в день и в одном навыке, большой долг делится на подходы.
+  const now = new Date(2026, 0, 5, 12).getTime()
+  const words = hsk.slice(0, 60)
+  const listIds = ['hsk1']
+  const cards = new Map<string, SrsCard>()
+  const put = (word: Word, mode: Mode, patch: Partial<SrsCard>) =>
+    cards.set(cardId(word.id, mode), { ...freshCard(word.id, mode), state: 'review', interval: 3, due: now - DAY, ...patch })
+  for (const word of words.slice(0, 40)) for (const mode of ['read', 'listen', 'recall'] as Mode[]) put(word, mode, {})
+  const day = () => buildDaily({ words, cards, listIds, budget: () => 5, now })
+  const first = day()
+  if (first.due !== 40) throw new Error(`к повторению ${first.due}, ждали 40 слов`)
+  const old = first.items.filter((item) => !item.teach && cards.has(cardId(item.word.id, item.mode!)))
+  if (old.length !== DAILY_CAP) throw new Error(`в подходе ${old.length}`)
+  if (new Set(old.map((item) => item.word.id)).size !== old.length) throw new Error('слово повторилось в одном подходе')
+  if (first.fresh !== 5 || first.items.filter((item) => item.teach).length !== 5) throw new Error('новые слова вне дневного запаса')
+  for (let round = 0; round < 2; round += 1) {
+    for (const item of day().items) {
+      if (item.teach) continue
+      const id = cardId(item.word.id, item.mode!)
+      cards.set(id, reviewCard(cards.get(id) ?? freshCard(item.word.id, item.mode!), 'good', now))
+    }
+  }
+  if (day().due !== 0) throw new Error('после повторения слово пришло ещё раз в тот же день')
+
+  const [word, other] = words.slice(50)
+  cards.clear()
+  put(word, 'read', { last: now - 60_000, state: 'learning', step: 0 })
+  put(word, 'listen', {})
+  put(other, 'listen', { interval: 9, due: now + 9 * DAY })
+  const next = buildDaily({ words: [word, other], cards, listIds, budget: () => 5, now })
+  if (next.items[0].mode !== 'read') throw new Error('забытая сегодня карточка должна вернуться сама')
+  if (next.grow !== 1 || next.items[1].mode !== 'recall') throw new Error('знакомое слово не открыло следующий навык')
+}
+
 const hskRows = JSON.parse(readFileSync(new URL('../src/data/hsk-levels.json', import.meta.url), 'utf8')) as [string, string, string, number][]
 if (hskRows.length < 4800) throw new Error(`hsk rows ${hskRows.length}`)
 const levels = new Set(hskRows.map((row) => row[3]))
@@ -197,6 +271,17 @@ for (const item of EXPLAINERS) {
     }
     checkReading(item.id, beat.hanzi, beat.pinyin)
     checkReading(`${item.id} пример`, beat.example, beat.examplePinyin)
+  }
+}
+{
+  const placed = EXPLAINER_TOPICS.flatMap((topic) => topic.ids)
+  for (const id of placed) if (!explainIds.has(id)) throw new Error(`в темах нет разбора ${id}`)
+  if (new Set(placed).size !== placed.length || placed.length !== EXPLAINERS.length) throw new Error(`по темам разложено ${placed.length} разборов`)
+  // Проверка спрашивает по примерам: одинаковые переводы сделали бы вопрос нечестным.
+  for (const item of EXPLAINERS) {
+    for (const key of ['example', 'exampleRu', 'hanzi'] as const) {
+      if (new Set(item.beats.map((beat) => beat[key])).size !== item.beats.length) throw new Error(`повтор ${key} в разборе ${item.id}`)
+    }
   }
 }
 if (misread.length) throw new Error(`пиньинь разборов:\n${misread.join('\n')}`)

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { EXPLAINERS, explainerById, explainerFor, type Explainer as ExplainerData } from '../data/explainers'
+import { EXPLAINERS, explainerById, explainerFor, type ExplainBeat, type Explainer as ExplainerData } from '../data/explainers'
 import { prefetch, speak, stopSpeech, unlockAudio } from '../lib/audio'
-import { useStore } from '../store'
+import { EXPLAINER_TOPICS } from '../data/explainer-topics'
+import { shuffle } from '../lib/lesson-plan'
+import { explainWordId, useStore } from '../store'
 import type { Speed } from '../types'
 import { Pinyin } from './Pinyin'
 
@@ -48,7 +50,13 @@ export function ExplainerCatalog({ onClose, onOpen }: { onClose: () => void; onO
   const store = useStore()
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
-  const rows = EXPLAINERS.filter((item) => !needle || `${item.title} ${item.beats[0].hanzi}`.toLowerCase().includes(needle))
+  const passed = (id: string) => Boolean(store.explained[id])
+  // Открывается первая тема, в которой ещё есть что пройти.
+  const [topic, setTopic] = useState(() => (EXPLAINER_TOPICS.find((row) => row.ids.some((id) => !store.explained[id])) ?? EXPLAINER_TOPICS[0]).id)
+  const current = EXPLAINER_TOPICS.find((row) => row.id === topic) ?? EXPLAINER_TOPICS[0]
+  const rows = needle
+    ? EXPLAINERS.filter((item) => `${item.title} ${item.beats.map((beat) => `${beat.hanzi} ${beat.ru}`).join(' ')}`.toLowerCase().includes(needle))
+    : current.ids.map((id) => explainerById(id)).filter((item): item is ExplainerData => Boolean(item))
   return createPortal(
     <div className="explainer" role="dialog" aria-modal="true" aria-label="Разборы">
       <header className="explainer-top">
@@ -56,10 +64,25 @@ export function ExplainerCatalog({ onClose, onOpen }: { onClose: () => void; onO
           ✕
         </button>
         <p className="eyebrow">разборы</p>
-        <span className="fine">{EXPLAINERS.length}</span>
+        <span className="fine">
+          {EXPLAINERS.filter((item) => passed(item.id)).length}/{EXPLAINERS.length}
+        </span>
       </header>
       <div className="explain-list">
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти разбор" aria-label="Найти разбор" />
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти по-русски или иероглифом" aria-label="Найти разбор" />
+        {!needle && (
+          <div className="topic-row">
+            {EXPLAINER_TOPICS.map((row) => (
+              <button key={row.id} type="button" className={row.id === topic ? 'toggle on' : 'toggle'} aria-pressed={row.id === topic} onClick={() => setTopic(row.id)}>
+                {row.title}
+                <small>
+                  {row.ids.filter(passed).length}/{row.ids.length}
+                </small>
+              </button>
+            ))}
+          </div>
+        )}
+        {needle && rows.length === 0 && <p className="fine">Такого разбора нет. Попробуй другое слово.</p>}
         {rows.map((item) => (
           <button
             key={item.id}
@@ -75,6 +98,7 @@ export function ExplainerCatalog({ onClose, onOpen }: { onClose: () => void; onO
               <b>{item.title}</b>
               <small>{item.lead}</small>
             </span>
+            {passed(item.id) && <i aria-label="пройден">✓</i>}
           </button>
         ))}
       </div>
@@ -93,6 +117,7 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
   const store = useStore()
   const [index, setIndex] = useState(0)
   const [done, setDone] = useState(false)
+  const [quiz, setQuiz] = useState(0)
   const beat = data.beats[index]
   const voice = store.settings.voice
   const speed = store.settings.speed === 'brisk' ? 'clear' : store.settings.speed
@@ -148,26 +173,60 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
         <button type="button" className="lesson-close" onClick={close} aria-label="Закрыть разбор">
           ✕
         </button>
-        <p className="eyebrow">разбор</p>
+        <p className="eyebrow">{quiz ? 'проверка' : 'разбор'}</p>
         <span className="fine">
-          {done ? data.beats.length : index + 1}/{data.beats.length}
+          {quiz ? '' : `${done ? data.beats.length : index + 1}/${data.beats.length}`}
         </span>
       </header>
 
-      {done ? (
+      {quiz ? (
+        <ExplainerQuiz
+          key={quiz}
+          data={data}
+          voice={voice}
+          speed={speed}
+          onClose={close}
+          onRetry={() => {
+            unlockAudio()
+            setQuiz((value) => value + 1)
+          }}
+        />
+      ) : done ? (
         <div className="explainer-done">
           <p className="eyebrow">шкала</p>
           <h2>{data.title}</h2>
           <ol>
-            {data.beats.map((item) => (
-              <li key={item.hanzi}>
-                <b className="hanzi">{item.hanzi}</b>
-                <span>{item.ru}</span>
-              </li>
-            ))}
+            {data.beats.map((item, at) => {
+              const kept = store.words.some((word) => word.id === explainWordId(data.id, at))
+              return (
+                <li key={item.hanzi}>
+                  <button type="button" className="bare" onClick={() => void speak(item.example, voice, speed)} aria-label={`Слушать: ${item.example}`}>
+                    <b className="hanzi">{item.hanzi}</b>
+                    <span>{item.ru}</span>
+                  </button>
+                  {/* Конструкция с пропуском карточкой не станет: её не произнести отдельно. */}
+                  {!item.hanzi.includes('…') && (
+                    <button type="button" className={kept ? 'toggle on' : 'toggle'} aria-pressed={kept} onClick={() => store.toggleExplainCard(data.id, at, item)}>
+                      {kept ? 'В карточках' : 'В карточки'}
+                    </button>
+                  )}
+                </li>
+              )
+            })}
           </ol>
-          <button type="button" className="primary xl" onClick={close}>
-            Понятно
+          <button
+            type="button"
+            className="primary xl"
+            onClick={() => {
+              unlockAudio()
+              stopSpeech()
+              setQuiz(1)
+            }}
+          >
+            Проверить себя
+          </button>
+          <button type="button" className="text-btn" onClick={close}>
+            Закрыть без проверки
           </button>
         </div>
       ) : (
@@ -219,5 +278,115 @@ function ExplainerSheet({ data, onClose }: { data: ExplainerData; onClose: () =>
         </>
       )}
     </div>
+  )
+}
+
+type Question = { beat: ExplainBeat; kind: 'listen' | 'say'; options: ExplainBeat[]; again?: boolean }
+
+/** Разбор засчитан, когда с первого раза верны хотя бы три ответа из четырёх. */
+const PASS = 75
+
+/** Четыре вопроса по примерам разбора: два на слух, два с русского. Ошибка возвращается один раз. */
+function ExplainerQuiz({ data, voice, speed, onClose, onRetry }: { data: ExplainerData; voice: string; speed: Speed; onClose: () => void; onRetry: () => void }) {
+  const store = useStore()
+  const [list, setList] = useState<Question[]>(() =>
+    shuffle(data.beats)
+      .slice(0, 4)
+      .map((beat, at) => ({
+        beat,
+        kind: at % 2 ? 'say' : 'listen',
+        options: shuffle([beat, ...shuffle(data.beats.filter((item) => item !== beat)).slice(0, 2)]),
+      })),
+  )
+  const [index, setIndex] = useState(0)
+  const [picked, setPicked] = useState<ExplainBeat | null>(null)
+  const [right, setRight] = useState(0)
+  const question = list[index]
+  const say = (text: string) => void speak(text, voice, speed)
+
+  // Первый вопрос на слух звучит сразу; следующие запускает само нажатие «Дальше».
+  useEffect(() => {
+    if (list[0].kind === 'listen') say(list[0].beat.example)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const total = list.filter((item) => !item.again).length
+  const score = Math.round((right / total) * 100)
+
+  function pick(option: ExplainBeat) {
+    if (picked) return
+    const ok = option === question.beat
+    setPicked(option)
+    store.bump()
+    if (ok && !question.again) setRight((value) => value + 1)
+    if (!ok && !question.again) setList((current) => [...current, { ...question, again: true, options: shuffle(question.options) }])
+    unlockAudio()
+    say(question.beat.example)
+  }
+
+  function forward() {
+    unlockAudio()
+    stopSpeech()
+    const next = list[index + 1]
+    if (!next) {
+      if (score >= PASS) store.passExplainer(data.id, score)
+    } else if (next.kind === 'listen') say(next.beat.example)
+    setPicked(null)
+    setIndex(index + 1)
+  }
+
+  if (!question) {
+    const ok = score >= PASS
+    return (
+      <div className="explainer-done quiz-end">
+        <p className="eyebrow">{ok ? 'разбор пройден' : 'почти'}</p>
+        <h2>{score === 100 ? 'Всё верно' : `Верно с первого раза: ${right} из ${total}`}</h2>
+        <p className="fine">
+          {ok ? 'Разбор отмечен в списке. Фразы, отложенные в карточки, придут на повторение вместе со словами уроков.' : 'Разбор засчитывается, когда верны хотя бы три ответа из четырёх.'}
+        </p>
+        <button type="button" className="primary xl" onClick={ok ? onClose : onRetry}>
+          {ok ? 'Готово' : 'Проверить ещё раз'}
+        </button>
+        {!ok && (
+          <button type="button" className="text-btn" onClick={onClose}>
+            Закрыть
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <div className="explainer-quiz" key={index}>
+        <p className="eyebrow">{question.kind === 'listen' ? 'Что ты слышишь?' : 'Как это по-китайски?'}</p>
+        {question.kind === 'listen' ? (
+          <button type="button" className="listen-orb small" onClick={() => say(question.beat.example)} aria-label="Слушать ещё раз">
+            <span>听</span>
+          </button>
+        ) : (
+          <p className="teach-ru pick-prompt">{question.beat.exampleRu}</p>
+        )}
+        <div className="pick-options">
+          {question.options.map((option) => {
+            const state = !picked ? '' : option === question.beat ? 'right' : picked === option ? 'wrong' : 'dim'
+            return (
+              <button key={option.hanzi} type="button" className="ghost pick-option" data-state={state} disabled={Boolean(picked)} onClick={() => pick(option)}>
+                {question.kind === 'say' || picked ? <b className="hanzi">{option.example}</b> : null}
+                {picked && <Pinyin text={option.examplePinyin} />}
+                {question.kind === 'listen' || picked ? <span>{option.exampleRu}</span> : null}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <footer className="lesson-foot">
+        {picked && (
+          <button type="button" className="primary xl" onClick={forward}>
+            {index + 1 >= list.length ? 'Закончить' : 'Дальше'}
+          </button>
+        )}
+      </footer>
+    </>
   )
 }

@@ -3,7 +3,7 @@ import { pickVoice, prefetch, speak, stopSpeech, unlockAudio } from '../lib/audi
 import { VOICES, voiceById } from '../lib/voices'
 import { pickScene } from '../lib/scenes'
 import { dayWord, todayKey } from '../lib/srs'
-import type { Grade } from '../types'
+import type { Grade, Mode } from '../types'
 import { useStore } from '../store'
 import { AiPanel } from './AiPanel'
 import { ExplainButton } from './Explainer'
@@ -25,6 +25,9 @@ const MODE_TITLE = {
   tones: 'Тоны',
   write: 'Черты',
 } as const
+
+/** Карточка звучит сразу, если звук не выдаёт ответ. */
+const speaksFirst = (teach: boolean, mode: Mode) => teach || mode === 'listen' || mode === 'tones' || mode === 'write'
 
 export function Session() {
   const store = useStore()
@@ -49,6 +52,8 @@ export function Session() {
   const listenFromTouch = useRef(false)
 
   const item = session && session.index < session.items.length ? session.items[session.index] : null
+  // В общем повторении навык свой у каждой карточки.
+  const mode: Mode = item?.mode ?? session?.mode ?? 'read'
 
   const index = session?.index ?? -1
   const [seenIndex, setSeenIndex] = useState(index)
@@ -67,7 +72,7 @@ export function Session() {
 
   useEffect(() => {
     if (!item || !session) return
-    const audioMode = session.mode === 'tones' ? 'tones' : 'vocab'
+    const audioMode = mode === 'tones' ? 'tones' : 'vocab'
     // Кнопка «Слушать» произносит следующим голосом: его запись готовим заранее,
     // чтобы первое нажатие не ждало сети.
     prefetch(item.word.hanzi, nextVoice(voiceFor(item.word.id)), store.settings.speed, audioMode)
@@ -76,8 +81,7 @@ export function Session() {
     }
     if (voiced.current === session.index) return
     // «Чтение» и «С русского» молчат до ответа: звук подсказал бы произношение.
-    const should = item.teach || session.mode === 'listen' || session.mode === 'tones' || session.mode === 'write'
-    if (!should) return
+    if (!speaksFirst(item.teach, mode)) return
     const cardIndex = session.index
     voiced.current = cardIndex
     let live = true
@@ -96,7 +100,7 @@ export function Session() {
     return () => {
       live = false
     }
-  }, [item?.word.id, item?.teach, session?.index, session?.mode, attempt])
+  }, [item?.word.id, item?.teach, session?.index, mode, attempt])
 
   useEffect(
     () => () => {
@@ -152,7 +156,7 @@ export function Session() {
   const round = session
   const cardItem = item
   const voice = voiceById(heardId || voiceFor(word.id))
-  const audioMode = round.mode === 'tones' ? 'tones' : 'vocab'
+  const audioMode = mode === 'tones' ? 'tones' : 'vocab'
 
   function play(text = word.hanzi, voiceId = voiceFor(word.id)) {
     void speak(text, voiceId, store.settings.speed, audioMode)
@@ -196,7 +200,7 @@ export function Session() {
     dxRef.current = 0
     setDx(0)
     swipeAt.current = performance.now() + 450
-    if (round.mode !== 'listen' && round.mode !== 'tones') play()
+    if (mode !== 'listen' && mode !== 'tones') play()
   }
 
   function retry(cardIndex: number) {
@@ -212,8 +216,14 @@ export function Session() {
     const next = round.items[nextIndex]
     if (!next) return
     const target = skipWordId ? round.index + 1 : nextIndex
+    const nextMode = next.mode ?? round.mode
+    // «Чтение» и «С русского» ждут ответа молча, звук прошлой карточки тоже обрывается.
+    if (!speaksFirst(next.teach, nextMode)) {
+      stopSpeech()
+      return
+    }
     voiced.current = target
-    void speak(next.word.hanzi, voiceFor(next.word.id), store.settings.speed, round.mode === 'tones' ? 'tones' : 'vocab')
+    void speak(next.word.hanzi, voiceFor(next.word.id), store.settings.speed, nextMode === 'tones' ? 'tones' : 'vocab')
       .then((kind) => {
         if (kind === 'miss') retry(target)
       })
@@ -221,25 +231,25 @@ export function Session() {
   }
 
   function commit(value: Grade) {
-    store.checkpoint(word, round.mode)
+    store.checkpoint(word, mode)
     voiceNext()
-    store.grade(word, round.mode, value)
+    store.grade(word, mode, value)
     if (value === 'again') store.pushAgain(cardItem)
     store.advance()
     offerUndo()
   }
 
   function learnLater() {
-    store.checkpoint(null, round.mode)
+    store.checkpoint(null, mode)
     voiceNext()
     store.advance()
     offerUndo()
   }
 
   function alreadyKnow() {
-    store.checkpoint(word, round.mode)
+    store.checkpoint(word, mode)
     voiceNext(word.id)
-    store.grade(word, round.mode, 'good')
+    store.grade(word, mode, 'easy')
     store.skipAhead(word.id)
     store.advance()
     offerUndo()
@@ -257,7 +267,7 @@ export function Session() {
     commit(correct ? 'good' : 'again')
   }
 
-  const canSwipe = cardItem.teach || (round.mode !== 'tones' && (revealed || round.mode !== 'write'))
+  const canSwipe = cardItem.teach || (mode !== 'tones' && (revealed || mode !== 'write'))
 
   function settle(moved: number) {
     drag.current = null
@@ -308,7 +318,7 @@ export function Session() {
     const tapped = !state.active
     if (state.active) blockedClick.current = { id: event.pointerId, at: event.timeStamp }
     settle(state.active ? dxRef.current : 0)
-    if (!tapped || state.example || revealed || cardItem.teach || round.mode === 'tones' || round.mode === 'write') return
+    if (!tapped || state.example || revealed || cardItem.teach || mode === 'tones' || mode === 'write') return
     blockedClick.current = { id: event.pointerId, at: event.timeStamp }
     show()
   }
@@ -332,7 +342,7 @@ export function Session() {
       else learnLater()
       return
     }
-    if (!cardItem.teach && round.mode !== 'tones' && !revealed && (event.key === ' ' || event.key === 'Enter')) {
+    if (!cardItem.teach && mode !== 'tones' && !revealed && (event.key === ' ' || event.key === 'Enter')) {
       event.preventDefault()
       show()
     }
@@ -347,7 +357,7 @@ export function Session() {
   }
 
   function onSessionClick(event: React.MouseEvent) {
-    if (revealed || cardItem.teach || round.mode === 'tones' || round.mode === 'write') return
+    if (revealed || cardItem.teach || mode === 'tones' || mode === 'write') return
     const target = event.target as HTMLElement
     // Шар «Слух» повторяет звук и не открывает ответ.
     if (target.closest('.session-bar, .speed-row, .undo-toast, button')) return
@@ -380,7 +390,7 @@ export function Session() {
           Закрыть
         </button>
         <p>
-          {session.title ?? (session.drill ? 'Все слова' : MODE_TITLE[session.mode])} · {session.index + 1}/{session.items.length}
+          {session.title ? (item.mode && !item.teach ? `${session.title} · ${MODE_TITLE[mode].toLowerCase()}` : session.title) : MODE_TITLE[mode]} · {session.index + 1}/{session.items.length}
           {item.teach ? ' · знакомство' : ''}
         </p>
         <span className="voice-tag">
@@ -414,7 +424,7 @@ export function Session() {
         )}
         {item.teach ? (
           <Teach wordHanzi={word.hanzi} phrase={word.pos?.startsWith('фраза')} onPlay={() => play()} onSpeak={(text) => play(text)} />
-        ) : session.mode === 'tones' ? (
+        ) : mode === 'tones' ? (
           <ToneFace
             hanzi={word.hanzi}
             revealed={revealed}
@@ -424,11 +434,11 @@ export function Session() {
             onPlay={() => play()}
             onHear={(hanzi) => play(hanzi)}
           />
-        ) : session.mode === 'write' ? (
+        ) : mode === 'write' ? (
           revealed ? null : <StrokeQuiz key={word.id} hanzi={word.hanzi} meaning={word.ru} onDone={show} />
-        ) : session.mode === 'listen' ? (
+        ) : mode === 'listen' ? (
           revealed ? null : <Task label="Что услышал?" hint="Вспомни иероглиф и значение, потом нажми на карточку"><ListenFace onPlay={() => play()} /></Task>
-        ) : session.mode === 'recall' ? (
+        ) : mode === 'recall' ? (
           revealed ? null : (
             <Task label="Как это по-китайски?" hint="Скажи вслух, потом нажми на карточку">
               <h2 className="meaning-xl">{word.ru}</h2>
@@ -442,11 +452,11 @@ export function Session() {
           )
         )}
 
-        {!item.teach && session.mode !== 'tones' && revealed && (
+        {!item.teach && mode !== 'tones' && revealed && (
           <Answer
             word={word}
-            onPlay={() => (session.mode === 'read' ? replay() : play())}
-            onExample={() => word.example && (session.mode === 'read' ? replay(word.example.hanzi) : play(word.example.hanzi))}
+            onPlay={() => (mode === 'read' ? replay() : play())}
+            onExample={() => word.example && (mode === 'read' ? replay(word.example.hanzi) : play(word.example.hanzi))}
             onSpeak={(text) => play(text)}
           />
         )}
@@ -516,7 +526,7 @@ export function Session() {
             </div>
             <p className="fine center">Вправо — уже знаю, не спрашивать. Влево — учу, проверь меня в этом занятии.</p>
           </>
-        ) : session.mode === 'tones' ? (
+        ) : mode === 'tones' ? (
           revealed ? (
             <button type="button" className="primary" onClick={finishTone}>
               Дальше
@@ -524,7 +534,7 @@ export function Session() {
           ) : (
             <p className="fine center">Выбери контур, который услышал. Значение спрятано нарочно.</p>
           )
-        ) : round.mode === 'write' && !revealed ? (
+        ) : mode === 'write' && !revealed ? (
           <button type="button" className="ghost" onClick={show}>
             Пока не выходит
           </button>
@@ -670,6 +680,7 @@ function Finish({ onUndo }: { onUndo?: () => void }) {
   const accuracy = total ? Math.round((session.good / total) * 100) : 100
   const minutes = Math.max(1, Math.round((Date.now() - session.startedAt) / 60000))
   const byId = new Map(session.items.map((row) => [row.word.id, row.word]))
+  const modeById = new Map(session.items.map((row) => [row.word.id, row.mode ?? session.mode]))
   const missed = session.missed.map((id) => byId.get(id)).filter((word): word is NonNullable<typeof word> => Boolean(word))
   const today = store.stats.days[todayKey()] || 0
   const goal = store.settings.dailyGoal
@@ -723,7 +734,7 @@ function Finish({ onUndo }: { onUndo?: () => void }) {
               </li>
             ))}
           </ul>
-          <button type="button" className="ghost" onClick={() => store.startWords(missed, 'Вернувшиеся')}>
+          <button type="button" className="ghost" onClick={() => store.startWords(missed, 'Вернувшиеся', (word) => modeById.get(word.id) ?? 'read')}>
             Прогнать их ещё раз
           </button>
         </div>

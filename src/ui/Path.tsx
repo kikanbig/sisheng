@@ -1,19 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
-import { COURSE_LIST_ID, LESSONS, STAGES } from '../data/course'
+import { COURSE_LIST_ID, COURSE_VERSION, LESSONS, STAGES } from '../data/course'
 import { EXPLAINERS } from '../data/explainers'
 import { prefetch, unlockAudio } from '../lib/audio'
-import { dayWord, todayKey } from '../lib/srs'
+import { DAILY_CAP, dayWord, todayKey, wordsLabel } from '../lib/srs'
 import { useStore } from '../store'
-import type { Mode } from '../types'
 import { Explainer, ExplainerCatalog } from './Explainer'
 import { Ring } from './Ring'
 
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
-const REVIEW: { id: Mode; label: string }[] = [
-  { id: 'read', label: 'Чтение' },
-  { id: 'listen', label: 'Слух' },
-  { id: 'recall', label: 'С русского' },
-]
+/** Столько проверок голоса закрывают дневной план. */
+const VOICE_GOAL = 5
+
+type Task = { id: 'review' | 'lesson' | 'voice'; state: 'done' | 'todo' | 'idle'; title: string; hint: string; cta: string; go: () => void }
+
 const DECKS = [1, 2, 3].map((level) => ({
   level,
   kinds: [
@@ -29,10 +28,6 @@ export function Path() {
   const next = LESSONS.find((lesson) => !store.course[lesson.id])
   const passed = LESSONS.filter((lesson) => store.course[lesson.id]).length
   const wordsKnown = LESSONS.filter((lesson) => store.course[lesson.id]).reduce((sum, lesson) => sum + lesson.words.length, 0)
-  const counts = REVIEW.map((item) => ({ ...item, ...store.countsFor(item.id) }))
-  const due = counts.map((item) => ({ ...item, n: item.due }))
-  const dueTotal = due.reduce((sum, item) => sum + item.n, 0)
-  const fresh = counts[0].fresh
   // Сколько карточек в каждой колоде и сколько из них уже побывало в занятии.
   const decks = useMemo(() => {
     const met = new Set(store.cards.filter((card) => card.state !== 'new').map((card) => card.wordId))
@@ -51,6 +46,7 @@ export function Path() {
   }
   const [catalog, setCatalog] = useState(false)
   const [explain, setExplain] = useState('')
+  const explained = EXPLAINERS.filter((item) => store.explained[item.id]).length
   useEffect(() => {
     const speed = store.settings.speed === 'brisk' ? 'clear' : store.settings.speed
     for (const beat of EXPLAINERS[0].beats) prefetch(beat.example, store.settings.voice, speed)
@@ -62,6 +58,67 @@ export function Path() {
     unlockAudio()
     store.openLesson(id)
   }
+  const today = todayKey()
+  const percent = (id: string) => {
+    const draft = store.drafts[id]
+    return draft && draft.version === COURSE_VERSION ? Math.round((draft.index / draft.steps.length) * 100) : 0
+  }
+  const { due, fresh, grow } = store.daily
+  const extra = fresh + grow
+  const reviewed = useMemo(() => store.cards.some((card) => card.last && todayKey(new Date(card.last)) === today), [store.cards, today])
+  const lessonToday = Object.values(store.course).some((row) => todayKey(new Date(row.at)) === today)
+  const voiced = store.voice.day?.key === today ? store.voice.day.n : 0
+  const review: Task = {
+    id: 'review',
+    state: due + extra > 0 ? 'todo' : reviewed ? 'done' : 'idle',
+    title: due > 0 ? `Повторить: ${due}` : extra > 0 ? `Новые карточки: ${extra}` : reviewed ? 'Повторение на сегодня сделано' : 'Повторов пока нет',
+    hint:
+      due > DAILY_CAP
+        ? `по ${DAILY_CAP} за подход, сначала самые забытые`
+        : due > 0
+          ? extra > 0
+            ? `чтение, слух и перевод вместе, ещё ${extra} новых`
+            : 'чтение, слух и перевод вместе'
+          : extra > 0
+            ? 'из включённых колод'
+            : passed > 0
+              ? 'слова вернутся по расписанию'
+              : 'слова придут после первого урока',
+    cta: due > 0 ? `Повторить ${Math.min(due, DAILY_CAP)} ${wordsLabel(Math.min(due, DAILY_CAP))}` : `Новые карточки: ${extra}`,
+    go: () => {
+      unlockAudio()
+      store.startDaily()
+    },
+  }
+  const started = next ? percent(next.id) : 0
+  const lesson: Task = {
+    id: 'lesson',
+    state: lessonToday ? 'done' : next ? 'todo' : 'idle',
+    title: !next ? 'Курс пройден целиком' : lessonToday ? 'Урок на сегодня пройден' : `Урок ${next.n}. ${next.title}`,
+    hint: !next
+      ? 'любой урок можно открыть ещё раз'
+      : started
+        ? `${lessonToday ? `урок ${next.n} ` : ''}пройден на ${started}%, продолжишь с этого места`
+        : lessonToday
+          ? `дальше урок ${next.n}. ${next.title}`
+          : next.goal,
+    cta: next ? (passed === 0 && !started ? 'Начать курс' : started ? `Продолжить урок ${next.n}` : `Начать урок ${next.n}`) : '',
+    go: () => next && open(next.id),
+  }
+  const voice: Task = {
+    id: 'voice',
+    state: voiced >= VOICE_GOAL ? 'done' : 'todo',
+    title: voiced >= VOICE_GOAL ? 'Тоны голосом потренированы' : voiced > 0 ? `Тоны голосом: ${voiced} из ${VOICE_GOAL}` : 'Тоны голосом',
+    hint: 'скажи пять слов, микрофон оценит контур',
+    cta: 'Тренировать тоны',
+    go: () => store.setTab('voice'),
+  }
+  const tasks = [review, lesson, voice]
+  const counted = tasks.filter((task) => task.state !== 'idle')
+  const ready = counted.filter((task) => task.state === 'done').length
+  // Сначала то, что вот-вот забудется, затем новый урок, новые карточки и голос.
+  const order = due > 0 ? [review, lesson, voice] : [lesson, review, voice]
+  const now = order.find((task) => task.state === 'todo')
   const week = Array.from({ length: 7 }, (_, index) => {
     const date = new Date()
     date.setDate(date.getDate() - (6 - index))
@@ -75,8 +132,10 @@ export function Path() {
       <div className="hero">
         <div className="hero-text">
           <p className="eyebrow">{hello}</p>
-          <h1>{next ? `Урок ${next.n}. ${next.title}` : 'Курс пройден целиком'}</h1>
-          <p className="fine">{next ? next.goal : 'Держи слова в памяти карточками и шлифуй тоны в «Голосе».'}</p>
+          <h1>{!now ? 'План на сегодня выполнен' : ready > 0 ? `Сделано ${ready} из ${counted.length}` : 'План на сегодня'}</h1>
+          <p className="fine">
+            Пройдено {passed} из {LESSONS.length} уроков, {wordsKnown} {wordsLabel(wordsKnown)} в работе
+          </p>
         </div>
         <Ring className="goal" value={answered / goal} label={String(answered)} caption={answered >= goal ? 'цель взята' : `из ${goal}`} />
       </div>
@@ -91,47 +150,30 @@ export function Path() {
         <b className="streak">{store.stats.streak > 0 ? `${store.stats.streak} ${dayWord(store.stats.streak)} подряд` : 'серия начнётся сегодня'}</b>
       </div>
 
-      {next && (
-        <button type="button" className="primary xl" onClick={() => open(next.id)}>
-          {passed === 0 ? 'Начать курс' : `Продолжить: урок ${next.n}`}
+      <ol className="plan">
+        {tasks.map((task) => (
+          <li key={task.id}>
+            <button type="button" className="lesson-row" data-state={task.state === 'done' ? 'done' : task === now ? 'next' : 'ahead'} disabled={task.state === 'idle'} onClick={task.go}>
+              <i aria-hidden="true">{task.state === 'done' ? '✓' : task.id === 'review' ? '复' : task.id === 'lesson' ? '课' : '声'}</i>
+              <span>
+                <b>{task.title}</b>
+                <small>{task.hint}</small>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      {now && (
+        <button type="button" className="primary xl" onClick={now.go}>
+          {now.cta}
         </button>
       )}
 
-      <div className="path-quick">
-        <button
-          type="button"
-          className="ghost quick"
-          disabled={dueTotal === 0 && fresh === 0}
-          onClick={() => {
-            const top = due.slice().sort((a, b) => b.n - a.n)[0]
-            store.startSession(top.n > 0 ? top.id : 'read')
-          }}
-        >
-          <b>{dueTotal > 0 ? `Повторить: ${dueTotal}` : fresh > 0 ? `Новые карточки: ${fresh}` : 'Повторов нет'}</b>
-          <small>
-            {dueTotal > 0
-              ? due.filter((item) => item.n > 0).map((item) => `${item.label.toLowerCase()} ${item.n}`).join(' · ')
-              : fresh > 0
-                ? 'из включённых колод'
-                : passed > 0
-                  ? 'слова вернутся по расписанию'
-                  : 'слова придут после урока'}
-          </small>
-        </button>
-        <button type="button" className="ghost quick" onClick={() => store.setTab('voice')}>
-          <b>Тон голосом</b>
-          <small>микрофон оценит контур</small>
-        </button>
-      </div>
-
       <button type="button" className="ghost explain-launch" onClick={() => setCatalog(true)}>
         <b>Разборы</b>
-        <small>{EXPLAINERS.length} коротких сцен: фраза, пиньинь и звук</small>
+        <small>{explained > 0 ? `пройдено ${explained} из ${EXPLAINERS.length}` : `короткие сцены с проверкой в конце, всего ${EXPLAINERS.length}`}</small>
       </button>
-
-      <p className="fine path-total">
-        Пройдено {passed} из {LESSONS.length} уроков · {wordsKnown} слов в работе
-      </p>
 
       {catalog && !explain && (
         <ExplainerCatalog
@@ -192,6 +234,7 @@ export function Path() {
               {lessons.map((lesson) => {
                 const record = store.course[lesson.id]
                 const current = next?.id === lesson.id
+                const part = percent(lesson.id)
                 return (
                   <li key={lesson.id}>
                     <button
@@ -205,7 +248,7 @@ export function Path() {
                         <b>{lesson.title}</b>
                         <small>{lesson.goal}</small>
                       </span>
-                      <em>{record ? `${record.score}%` : current ? 'сейчас' : `${lesson.words.length} слов`}</em>
+                      <em>{part ? `начат, ${part}%` : record ? `${record.score}%` : current ? 'сейчас' : `${lesson.words.length} слов`}</em>
                     </button>
                   </li>
                 )

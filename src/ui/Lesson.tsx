@@ -1,78 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LESSONS, isPunct, linePinyin, tokenPinyin, type CourseLesson, type CourseLine, type CourseWord } from '../data/course'
+import { COURSE_VERSION, LESSONS, isPunct, linePinyin, tokenPinyin, type CourseLesson, type CourseLine } from '../data/course'
 import { explainerFor } from '../data/explainers'
 import { prefetch, speak, stopSpeech, unlockAudio } from '../lib/audio'
 import { VOICES } from '../lib/voices'
+import { PICK_MODE, lineWords as words, plan, shuffle, type LessonMiss, type Step } from '../lib/lesson-plan'
 import { useStore } from '../store'
 import type { Speed } from '../types'
 import { Pinyin } from './Pinyin'
 import { Explainer, primeExplainer } from './Explainer'
 import { ToneCoach } from './ToneCoach'
 
-type Step =
-  | { kind: 'teach'; word: CourseWord }
-  | { kind: 'pick'; word: CourseWord; variant: 'ru' | 'listen' | 'hanzi'; options: CourseWord[]; again?: boolean }
-  | { kind: 'grammar' }
-  | { kind: 'line'; line: CourseLine }
-  | { kind: 'build'; line: CourseLine; listen: boolean; extra: string[]; again?: boolean }
-  | { kind: 'say'; word: CourseWord }
-  | { kind: 'dialog' }
-
-function shuffle<T>(list: T[]) {
-  const out = list.slice()
-  for (let i = out.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out
-}
-
-const words = (line: CourseLine) => line.tokens.filter((token) => !isPunct(token))
-
-/** Сценарий урока: слова тройками, конструкция, фразы, голос, диалог. */
-function plan(lesson: CourseLesson): Step[] {
-  const earlier = LESSONS.filter((item) => item.n < lesson.n).flatMap((item) => item.words)
-  const pool = [...lesson.words, ...earlier.slice(-24)]
-  const optionsFor = (word: CourseWord) => {
-    const others = shuffle(pool.filter((item) => item.hanzi !== word.hanzi && item.ru !== word.ru && item.pinyin !== word.pinyin)).slice(0, 3)
-    return shuffle([word, ...others])
-  }
-  const steps: Step[] = []
-  const variants: ('ru' | 'listen' | 'hanzi')[] = ['ru', 'listen', 'hanzi']
-  for (let at = 0; at < lesson.words.length; at += 3) {
-    const group = lesson.words.slice(at, at + 3)
-    group.forEach((word) => steps.push({ kind: 'teach', word }))
-    shuffle(group).forEach((word, index) => steps.push({ kind: 'pick', word, variant: variants[(at + index) % 3], options: optionsFor(word) }))
-  }
-  steps.push({ kind: 'grammar' })
-  const builds = lesson.lines.filter((line) => words(line).length >= 3).slice(0, 5)
-  // Сначала две фразы показываются с разбором, потом их же предстоит собрать.
-  const shown = (builds.length >= 2 ? builds : lesson.lines).slice(0, 2)
-  shown.forEach((line) => steps.push({ kind: 'line', line }))
-  builds.forEach((line, index) => {
-    const inLine = new Set(words(line))
-    const extra = shuffle(lesson.words.filter((word) => !inLine.has(word.hanzi) && [...word.hanzi].length <= 2)).slice(0, 2).map((word) => word.hanzi)
-    steps.push({ kind: 'build', line, listen: index % 2 === 1, extra })
-  })
-  const speakable = lesson.words.filter((word) => {
-    const count = word.pinyin.split(/\s+/).length
-    return count >= 1 && count <= 2
-  })
-  const two = speakable.filter((word) => word.pinyin.split(/\s+/).length === 2)
-  const pick = two.slice(0, 2)
-  for (const word of speakable) if (pick.length < 3 && !pick.includes(word)) pick.push(word)
-  pick.forEach((word) => steps.push({ kind: 'say', word }))
-  if (lesson.dialog.length) steps.push({ kind: 'dialog' })
-  return steps
-}
-
 export function Lesson({ lesson }: { lesson: CourseLesson }) {
   const store = useStore()
-  const [steps, setSteps] = useState(() => plan(lesson))
-  const [index, setIndex] = useState(0)
+  // Урок открывается на том шаге, где его закрыли.
+  const [draft] = useState(() => {
+    const saved = store.drafts[lesson.id]
+    return saved && saved.version === COURSE_VERSION && saved.index < saved.steps.length ? saved : null
+  })
+  const [steps, setSteps] = useState(() => draft?.steps ?? plan(lesson))
+  const [index, setIndex] = useState(draft?.index ?? 0)
   const [solved, setSolved] = useState(false)
-  const [right, setRight] = useState(0)
-  const [asked, setAsked] = useState(0)
+  const [right, setRight] = useState(draft?.right ?? 0)
+  const [asked, setAsked] = useState(draft?.asked ?? 0)
+  const [missed, setMissed] = useState<LessonMiss[]>(draft?.missed ?? [])
   const [done, setDone] = useState(false)
   const [explain, setExplain] = useState('')
   const step = steps[index]
@@ -109,7 +59,11 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
     store.bump()
     setAsked((value) => value + 1)
     if (ok) setRight((value) => value + 1)
-    else if ((step.kind === 'pick' || step.kind === 'build') && !step.again) {
+    else if (step.kind === 'pick') {
+      const slip = { hanzi: step.word.hanzi, mode: PICK_MODE[step.variant] }
+      setMissed((current) => (current.some((row) => row.hanzi === slip.hanzi && row.mode === slip.mode) ? current : [...current, slip]))
+    }
+    if (!ok && (step.kind === 'pick' || step.kind === 'build') && !step.again) {
       // Ошибка возвращается через несколько шагов — один раз и до разговорной части.
       const voiced = steps.findIndex((item, at) => at > index && (item.kind === 'say' || item.kind === 'dialog'))
       const at = Math.min(index + 4, voiced < 0 ? steps.length : voiced)
@@ -125,12 +79,25 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
     stopSpeech()
     if (index + 1 >= steps.length) {
       const score = asked ? Math.round((right / asked) * 100) : 100
-      store.completeLesson(lesson.id, score)
+      store.completeLesson(lesson.id, score, missed)
       setDone(true)
       return
     }
+    store.keepDraft(lesson.id, { version: COURSE_VERSION, steps, index: index + 1, right, asked, missed })
     setSolved(false)
     setIndex(index + 1)
+  }
+
+  function restart() {
+    unlockAudio()
+    stopSpeech()
+    store.keepDraft(lesson.id, null)
+    setSteps(plan(lesson))
+    setSolved(false)
+    setRight(0)
+    setAsked(0)
+    setMissed([])
+    setIndex(0)
   }
 
   const close = () => {
@@ -161,10 +128,14 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
                 <small>фраз</small>
               </span>
             </div>
-            <p className="fine">Слова урока уже в карточках. Первый повтор придёт через десять минут, дальше интервалы растут сами.</p>
+            <p className="fine">
+              {missed.length
+                ? 'Слова урока уже в карточках. Отмеченные дались труднее, они вернутся первыми.'
+                : 'Слова урока уже в карточках. Первый повтор придёт через десять минут, дальше интервалы растут сами.'}
+            </p>
             <div className="lesson-words">
               {lesson.words.map((word) => (
-                <button key={word.id} type="button" className="chip" onClick={() => void say(word.hanzi)}>
+                <button key={word.id} type="button" className="chip" data-miss={missed.some((row) => row.hanzi === word.hanzi) || undefined} onClick={() => void say(word.hanzi)}>
                   <b className="hanzi">{word.hanzi}</b>
                   <small>{word.ru}</small>
                 </button>
@@ -271,6 +242,11 @@ export function Lesson({ lesson }: { lesson: CourseLesson }) {
         {(!quiz || solved) && (
           <button type="button" className="primary xl" onClick={forward}>
             {index + 1 >= steps.length ? 'Закончить урок' : 'Дальше'}
+          </button>
+        )}
+        {draft && index === draft.index && !solved && (
+          <button type="button" className="text-btn" onClick={restart}>
+            Начать урок сначала
           </button>
         )}
       </footer>
