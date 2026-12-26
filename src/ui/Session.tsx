@@ -75,7 +75,8 @@ export function Session() {
       prefetch(upcoming.word.hanzi, voiceFor(upcoming.word.id), store.settings.speed, audioMode)
     }
     if (voiced.current === session.index) return
-    const should = item.teach || session.mode === 'listen' || session.mode === 'tones' || session.mode === 'write' || session.mode === 'read'
+    // «Чтение» и «С русского» молчат до ответа: звук подсказал бы произношение.
+    const should = item.teach || session.mode === 'listen' || session.mode === 'tones' || session.mode === 'write'
     if (!should) return
     const cardIndex = session.index
     voiced.current = cardIndex
@@ -195,7 +196,7 @@ export function Session() {
     dxRef.current = 0
     setDx(0)
     swipeAt.current = performance.now() + 450
-    if (round.mode !== 'listen' && round.mode !== 'tones' && round.mode !== 'read') play()
+    if (round.mode !== 'listen' && round.mode !== 'tones') play()
   }
 
   function retry(cardIndex: number) {
@@ -348,7 +349,8 @@ export function Session() {
   function onSessionClick(event: React.MouseEvent) {
     if (revealed || cardItem.teach || round.mode === 'tones' || round.mode === 'write') return
     const target = event.target as HTMLElement
-    if (target.closest('.session-bar, .speed-row, .undo-toast')) return
+    // Шар «Слух» повторяет звук и не открывает ответ.
+    if (target.closest('.session-bar, .speed-row, .undo-toast, button')) return
     show()
   }
 
@@ -425,11 +427,19 @@ export function Session() {
         ) : session.mode === 'write' ? (
           revealed ? null : <StrokeQuiz key={word.id} hanzi={word.hanzi} meaning={word.ru} onDone={show} />
         ) : session.mode === 'listen' ? (
-          revealed ? null : <ListenFace onPlay={() => play()} />
+          revealed ? null : <Task label="Что услышал?" hint="Вспомни иероглиф и значение, потом нажми на карточку"><ListenFace onPlay={() => play()} /></Task>
         ) : session.mode === 'recall' ? (
-          revealed ? null : <h2 className="meaning-xl">{word.ru}</h2>
+          revealed ? null : (
+            <Task label="Как это по-китайски?" hint="Скажи вслух, потом нажми на карточку">
+              <h2 className="meaning-xl">{word.ru}</h2>
+            </Task>
+          )
         ) : (
-          revealed ? null : <h2 className={faceClass(word.hanzi, 'xl')}>{word.hanzi}</h2>
+          revealed ? null : (
+            <Task label="Прочитай" hint="Вспомни чтение и значение, потом нажми на карточку">
+              <h2 className={faceClass(word.hanzi, 'xl')}>{word.hanzi}</h2>
+            </Task>
+          )
         )}
 
         {!item.teach && session.mode !== 'tones' && revealed && (
@@ -469,18 +479,20 @@ export function Session() {
           </div>
         )}
 
-        <button
-          type="button"
-          className="play"
-          onPointerDown={listenDown}
-          onPointerUp={listenUp}
-          onClick={listenClick}
-        >
-          <span>Слушать</span>
-          <small>
-            {voice.name} · {voice.note}
-          </small>
-        </button>
+        {(item.teach || revealed) && (
+          <button
+            type="button"
+            className="play"
+            onPointerDown={listenDown}
+            onPointerUp={listenUp}
+            onClick={listenClick}
+          >
+            <span>Слушать</span>
+            <small>
+              {voice.name} · {voice.note}
+            </small>
+          </button>
+        )}
         {hint && <p className="fine">{hint}</p>}
       </article>
 
@@ -534,6 +546,16 @@ function Teach({ wordHanzi, phrase = false, onPlay, onSpeak }: { wordHanzi: stri
         {wordHanzi}
       </button>
       <Phrase text={wordHanzi} onSpeak={onSpeak} chips />
+    </div>
+  )
+}
+
+function Task({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {
+  return (
+    <div className="task-face">
+      <p className="eyebrow">{label}</p>
+      {children}
+      <p className="fine">{hint}</p>
     </div>
   )
 }

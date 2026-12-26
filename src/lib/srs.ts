@@ -2,6 +2,8 @@ import type { Grade, Mode, SrsCard, Word } from '../types'
 
 export const DAY = 24 * 60 * 60 * 1000
 
+const SKILLS: Mode[] = ['read', 'listen', 'recall', 'write']
+
 export function cardId(wordId: string, mode: Mode): string {
   return `${wordId}:${mode}`
 }
@@ -108,11 +110,14 @@ export function buildQueue(opts: {
   due.sort((a, b) => (opts.cards.get(cardId(a.id, opts.mode))?.due || 0) - (opts.cards.get(cardId(b.id, opts.mode))?.due || 0))
 
   const news = fresh.slice(0, Math.max(0, opts.newBudget))
+  // Знакомство со словом одно на все навыки: если слово уже было в другом режиме, сразу проверка.
+  const met = (word: Word) =>
+    SKILLS.some((mode) => mode !== opts.mode && (opts.cards.get(cardId(word.id, mode))?.state ?? 'new') !== 'new')
   const items: QueueItem[] =
     opts.mode === 'write'
       ? [...learning, ...due, ...news].map((word) => ({ word, teach: false }))
       : [
-          ...news.map((word) => ({ word, teach: true })),
+          ...news.filter((word) => !met(word)).map((word) => ({ word, teach: true })),
           ...learning.map((word) => ({ word, teach: false })),
           ...due.map((word) => ({ word, teach: false })),
           ...news.map((word) => ({ word, teach: false })),

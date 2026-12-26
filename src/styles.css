@@ -727,6 +727,8 @@ h2 { font-size: 1.05rem; letter-spacing: -0.03em; }
 .listen-orb.small { width: 96px; }
 .listen-orb.small span { font-size: 2.4rem; }
 .study-card > * { min-width: 0; max-width: 100%; }
+.task-face { display: grid; justify-items: center; gap: 12px; text-align: center; width: 100%; }
+.task-face .eyebrow { justify-self: center; }
 .answer, .tone-face, .teach-mark { display: grid; justify-items: center; gap: 10px; width: 100%; min-width: 0; }
 .meaning { text-align: center; font-size: 1.2rem; }
 .pos { display: block; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 4px; }

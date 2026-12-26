@@ -302,7 +302,10 @@ export function guessTone(shape: Shape, scale: Scale | null, last = true): ToneG
   const startsMid = known ? 0.4 + 0.6 * clamp(1 - Math.max(0, headLevel - 3.5) / 0.8) : 1
   // В середине слова подъём короче: хватает и небольшого, лишь бы голос шёл вверх.
   const gentle = last ? 0 : 0.42 * clamp((shape.rise - shape.fall) / 1.5)
-  const t2 = Math.max(clamp((climb - 1) / 4), gentle) * lateLow * endsHigh * startsMid
+  // Второй тон почти не опускается перед подъёмом (у дикторов не больше 0,7 полутона).
+  // Заметная яма в середине слога — это третий тон, как бы высоко голос потом ни ушёл.
+  const dipsFirst = shape.lowAt > 0.15 && shape.lowAt < 0.9 ? clamp(1 - (shape.fall - 1.2) / 2.2) : 1
+  const t2 = Math.max(clamp((climb - 1) / 4), gentle) * lateLow * endsHigh * startsMid * dipsFirst
 
   const drop = Math.max(-move, shape.fall - shape.rise * 0.7)
   const lateHigh = shape.highAt > 0.45 ? 0.6 : 1
@@ -313,7 +316,11 @@ export function guessTone(shape: Shape, scale: Scale | null, last = true): ToneG
   const lowness = known ? clamp((3.3 - level) / 1.0) : 0.5
   const startsLow = known ? clamp(1 - Math.max(0, headLevel - 2.6) / 0.8) : 0
   const lowFall = lowness * startsLow * clamp(1 - Math.max(0, move) / (last ? 3 : 1.5))
-  const dipped = dip * (known ? 0.4 + 0.6 * lowness : 0.75)
+  // Яма с заметным падением узнаётся и без шкалы голоса, и при шкале, собранной на одних третьих тонах.
+  // Четвёртый тон с хвостом вверх начинается с самого верха голоса, третий — нет.
+  const notTop = known ? clamp((4.2 - headLevel) / 0.8) : 1
+  const deep = clamp((shape.fall - 2) / 2) * clamp((shape.rise - 2) / 2) * notTop
+  const dipped = dip * (known ? Math.max(0.4 + 0.6 * lowness, 0.75 * deep) : 0.75)
   const creaked = clamp(shape.creak / 0.3) * (known ? 0.5 + 0.5 * startsLow : 0.6)
   // В середине слова третий тон — просто низкий; полная «яма» бывает только на конце.
   const t3 = Math.max(dipped, lowFall * (last ? 0.9 : 1), creaked)

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { builtinWords } from '../src/data/catalog.ts'
 import { applyTone, normalizePinyin, toneOf } from '../src/lib/pinyin.ts'
-import { freshCard, reviewCard } from '../src/lib/srs.ts'
+import { buildQueue, freshCard, reviewCard } from '../src/lib/srs.ts'
 import { pinyin as autoPinyin } from 'pinyin-pro'
 import { LESSONS, isPunct, linePinyin } from '../src/data/course.ts'
 import { curated } from '../src/data/hsk23.ts'
@@ -101,6 +101,17 @@ card = reviewCard(card, 'good', card.due)
 if (card.state !== 'review' || card.interval !== 1) throw new Error('graduate')
 card = reviewCard(card, 'again', card.due)
 if (card.state !== 'learning') throw new Error('lapse')
+
+{
+  // Знакомство одно на все навыки: слово, которое уже было в «Чтении», в «Слухе» сразу проверяется.
+  const word = hsk[0]
+  const seen = reviewCard(freshCard(word.id, 'read'), 'good', 0)
+  const cards = new Map([[seen.id, seen]])
+  const listen = buildQueue({ words: [word], cards, mode: 'listen', listIds: [word.listId], newBudget: 5 })
+  if (listen.items.some((item) => item.teach)) throw new Error('знакомство повторилось в другом навыке')
+  const fresh = buildQueue({ words: [word], cards: new Map(), mode: 'listen', listIds: [word.listId], newBudget: 5 })
+  if (!fresh.items.some((item) => item.teach)) throw new Error('новое слово без знакомства')
+}
 
 const hskRows = JSON.parse(readFileSync(new URL('../src/data/hsk-levels.json', import.meta.url), 'utf8')) as [string, string, string, number][]
 if (hskRows.length < 4800) throw new Error(`hsk rows ${hskRows.length}`)
